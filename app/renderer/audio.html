@@ -1,0 +1,18 @@
+<!doctype html><meta charset="utf-8"><title>audio</title>
+<script>
+// Captura o som que sai do PC (loopback do Windows) e manda como PCM s16le 48 kHz estéreo para o processo principal.
+window.startCapture = async function () {
+  const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+  stream.getVideoTracks().forEach(function (t) { t.stop(); });
+  if (!stream.getAudioTracks().length) throw new Error('sem trilha de áudio');
+  const ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+  await ctx.audioWorklet.addModule('audio-worklet.js');
+  const src = ctx.createMediaStreamSource(new MediaStream(stream.getAudioTracks()));
+  const node = new AudioWorkletNode(ctx, 'pcm', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+  node.port.onmessage = function (e) { window.audioApi.send(e.data); };
+  const mute = ctx.createGain(); mute.gain.value = 0;
+  src.connect(node); node.connect(mute); mute.connect(ctx.destination);
+  if (ctx.state !== 'running') await ctx.resume();
+  return 'ok';
+};
+</script>

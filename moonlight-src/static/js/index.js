@@ -1,0 +1,1287 @@
+var hosts = {}; // hosts is an associative array of NvHTTP objects, keyed by server UID
+var hostPoll = createTcPoll(function (fn, ms) { return window.setInterval(fn, ms); }, function (id) { window.clearInterval(id); }); // ver tcpoll.js
+var pairingCert;
+var myUniqueid = '0123456789ABCDEF'; // Use the same UID as other Moonlight clients to allow them to quit each other's games
+var api; // `api` should only be set if we're in a host-specific screen. on the initial screen it should always be null.
+var isInGame = false; // flag indicating whether the game stream started
+var DEBUG_SOURCE_STORAGE_KEY = 'moonlightPadDebugSource';
+var GAMEPAD_INPUT_STORAGE_KEY = 'moonlightGamepadInputEnabled';
+var DEBUG_SOURCE_MODES = ['OFF', 'EVENTS', 'JS', 'NACL', 'ALL'];
+
+function getPadDebugSourceMode() {
+  return (window.localStorage.getItem(DEBUG_SOURCE_STORAGE_KEY) || 'EVENTS').toUpperCase();
+}
+
+function setPadDebugSourceMode(mode) {
+  window.localStorage.setItem(DEBUG_SOURCE_STORAGE_KEY, mode);
+  refreshPadDebugUi();
+}
+
+function cyclePadDebugSourceMode() {
+  var currentMode = getPadDebugSourceMode();
+  var currentIndex = DEBUG_SOURCE_MODES.indexOf(currentMode);
+  var nextIndex = (currentIndex + 1) % DEBUG_SOURCE_MODES.length;
+  setPadDebugSourceMode(DEBUG_SOURCE_MODES[nextIndex]);
+}
+
+function isGamepadInputEnabled() {
+  var val = window.localStorage.getItem(GAMEPAD_INPUT_STORAGE_KEY);
+  return val === null || val === '1';
+}
+
+function setGamepadInputEnabled(enabled) {
+  window.localStorage.setItem(GAMEPAD_INPUT_STORAGE_KEY, enabled ? '1' : '0');
+  refreshPadDebugUi();
+  applyGamepadInputSetting();
+}
+
+function refreshPadDebugUi() {
+  var debugSourceBtn = document.getElementById('debugSourceBtn');
+  var gamepadInputSwitch = document.getElementById('gamepadInputEnabledSwitch');
+  var gamepadInputBtn = document.getElementById('gamepadInputBtn');
+
+  if (debugSourceBtn) {
+    debugSourceBtn.textContent = 'DBG: ' + getPadDebugSourceMode();
+  }
+
+  if (gamepadInputSwitch) {
+    gamepadInputSwitch.checked = isGamepadInputEnabled();
+  }
+
+  if (gamepadInputBtn && gamepadInputBtn.MaterialIconToggle) {
+    gamepadInputBtn.MaterialIconToggle.checkToggleState();
+  }
+}
+
+function applyGamepadInputSetting() {
+  if (!common || !common.naclModule) {
+    return Promise.resolve(false);
+  }
+
+  var enabled = isGamepadInputEnabled();
+  return sendMessage('setGamepadInputEnabled', [enabled ? 1 : 0]).then(function() {
+    if (window.remotePadDebugLog) {
+      window.remotePadDebugLog('EVENT', 'GAMEPAD_INPUT ' + (enabled ? 'ENABLED' : 'DISABLED'));
+    }
+    return enabled;
+  }, function(failedSet) {
+    console.error('%c[index.js, applyGamepadInputSetting]', 'color: green;', 'Failed to update gamepad input setting:', failedSet);
+    return false;
+  });
+}
+
+function loadProductInfos() {
+  const modelCodePlaceholder = document.getElementById("modelCodePlaceholder");
+  if (modelCodePlaceholder) {
+    const model = window.tizen.systeminfo.getCapability('http://tizen.org/system/model_name') || "Not Available";
+    const moonlightVersion = window.tizen.application.getAppInfo().version || "Not Available";
+    const tizenVersion = window.tizen.systeminfo.getCapability('http://tizen.org/feature/platform.version') || "Not Available";
+    modelCodePlaceholder.innerText = `TizenCast v${moonlightVersion} · TV ${model} · Tizen ${tizenVersion}`;
+  }
+}
+
+
+// Called by the common.js module.
+function attachListeners() {
+  changeUiModeForNaClLoad();
+
+  $('.resolutionMenu li').on('click', saveResolution);
+  $('.framerateMenu li').on('click', saveFramerate);
+  $('#bitrateSlider').on('input', updateBitrateField); // input occurs every notch you slide
+  //$('#bitrateSlider').on('change', saveBitrate); //FIXME: it seems not working
+  $("#remoteAudioEnabledSwitch").on('click', saveRemoteAudio);
+  $("#mouseLockEnabledSwitch").on('click', saveMouseLock);
+  $('#optimizeGamesSwitch').on('click', saveOptimize);
+  $('#debugSourceBtn').on('click', function() {
+    cyclePadDebugSourceMode();
+    if (window.remotePadDebugLog) {
+      window.remotePadDebugLog('EVENT', 'DEBUG_SOURCE ' + getPadDebugSourceMode());
+    }
+  });
+  $('#gamepadInputEnabledSwitch').on('change', function() {
+    setGamepadInputEnabled(this.checked);
+  });
+  $('#addHostCell').on('click', addHost);
+  $('#backIcon').on('click', showHostsAndSettingsMode);
+  $('#quitCurrentApp').on('click', stopGameWithConfirmation);
+  $(window).resize(fullscreenNaclModule);
+  refreshPadDebugUi();
+
+  var registerMenu = (elementId, view) => {
+    $(`#${elementId}`).on('click', () => {
+      if (view.isActive())
+        Navigation.pop();
+      else
+        Navigation.push(view);
+    });
+  }
+
+  registerMenu('selectResolution', Views.SelectResolutionMenu);
+  registerMenu('selectFramerate', Views.SelectFramerateMenu);
+  registerMenu('bandwidthMenu', Views.SelectBitrateMenu);
+
+  Controller.startWatching();
+  window.addEventListener('gamepadbuttonpressed', (e) => {
+    var pressed = e.detail.pressed;
+    var key = e.detail.key;
+
+    if (!pressed)
+      return;
+
+    var gamepadMapping = {
+      0: () => Navigation.accept(),
+      1: () => Navigation.back(),
+      8: () => Navigation.selectBtn(),
+      9: () => Navigation.startBtn(),
+      12: () => Navigation.up(),
+      13: () => Navigation.down(),
+      14: () => Navigation.left(),
+      15: () => Navigation.right(),
+    };
+    if (gamepadMapping[key]) {
+      gamepadMapping[key]();
+    }
+  });
+	 // DEBUG: log all keydown events during gameplay to detect BT shoulder/trigger keys
+  window.addEventListener('keydown', function(e) {
+    if (isInGame) {
+      console.log('[index.js, keydown] isInGame keyCode=' + e.keyCode + ' key=' + e.key + ' keyIdentifier=' + e.keyIdentifier);
+    }
+  });
+}
+
+function changeUiModeForNaClLoad() {
+  $('#main-navigation').children().hide();
+  $("#main-content").children().not("#listener, #naclSpinner").hide();
+  $('#naclSpinnerMessage').text(tr('Carregando o TizenCast...'));
+  $('#naclSpinner').css('display', 'inline-block');
+}
+
+function startPollingHosts() {
+  for (var hostUID in hosts) {
+    beginBackgroundPollingOfHost(hosts[hostUID]);
+  }
+}
+
+function stopPollingHosts() {
+  for (var hostUID in hosts) {
+    stopBackgroundPollingOfHost(hosts[hostUID]);
+  }
+}
+
+function restoreUiAfterNaClLoad() {
+  $('#main-navigation').children().not("#quitCurrentApp").show();
+  $("#main-content").children().not("#listener, #naclSpinner, #game-grid").show();
+  $('#naclSpinner').hide();
+  $('#loadingSpinner').css('display', 'none');
+  Navigation.push(Views.Hosts);
+  showHostsAndSettingsMode();
+
+  // Start background HTTP subnet sweep to automatically discover Sunshine/GFE hosts
+  if (typeof startSubnetScanner === 'function') {
+    startSubnetScanner();
+  }
+}
+
+function beginBackgroundPollingOfHost(host) {
+  var el = document.querySelector('#hostgrid-' + host.serverUid)
+  function show() {
+    if (host.online) {
+      el.classList.remove('host-cell-inactive')
+    } else {
+      el.classList.add('host-cell-inactive')
+    }
+  }
+  show();
+  if (typeof TcHome !== 'undefined') TcHome.refresh();
+  hostPoll.start(host.serverUid, host.online, function (done) { host.pollServer(done); }, function () {
+    show();
+    if (typeof TcHome !== 'undefined') TcHome.refresh();
+    if (typeof TcScreens !== 'undefined') TcScreens.refresh();
+  });
+}
+
+function stopBackgroundPollingOfHost(host) {
+  console.log('%c[index.js, backgroundPolling]', 'color: green;', 'Stopping background polling of host ' + host.serverUid + '\n', host, host.toString()); //Logging both object (for console) and toString-ed object (for text logs)
+  hostPoll.stop(host.serverUid);
+}
+
+function snackbarLog(givenMessage) {
+  console.log('%c[index.js, snackbarLog]', 'color: green;', givenMessage);
+  var data = {
+    message: givenMessage,
+    timeout: 2000
+  };
+  document.querySelector('#snackbar').MaterialSnackbar.showSnackbar(data);
+}
+
+function snackbarLogLong(givenMessage) {
+  console.log('%c[index.js, snackbarLog]', 'color: green;', givenMessage);
+  var data = {
+    message: givenMessage,
+    timeout: 5000
+  };
+  document.querySelector('#snackbar').MaterialSnackbar.showSnackbar(data);
+}
+
+function updateBitrateField() {
+  $('#bitrateField').html($('#bitrateSlider').val() + " Mbps");
+  saveBitrate();
+}
+
+function moduleDidLoad() {
+  openIndexDB(loadHTTPCertsCb);
+}
+function loadHTTPCertsCb() {
+  applyGamepadInputSetting();
+  console.log('load the HTTP cert and unique ID if we have one.');
+  getData('cert', function (savedCert) {
+    if (savedCert.cert != null) { // we have a saved cert
+      pairingCert = savedCert.cert;
+    }
+
+    getData('uniqueid', function (savedUniqueid) {
+      // See comment on myUniqueid
+      /*if (savedUniqueid.uniqueid != null) { // we have a saved uniqueid
+        myUniqueid = savedUniqueid.uniqueid;
+      } else {
+        myUniqueid = uniqueid();
+        storeData('uniqueid', myUniqueid, null);
+      }*/
+
+      if (!pairingCert) { // we couldn't load a cert. Make one.
+        console.warn('%c[index.js, moduleDidLoad]', 'color: green;', 'Failed to load local cert. Generating new one');
+        sendMessage('makeCert', []).then(function (cert) {
+          storeData('cert', cert, null);
+          pairingCert = cert;
+          console.info('%c[index.js, moduleDidLoad]', 'color: green;', 'Generated new cert:', cert);
+        }, function (failedCert) {
+          console.error('%c[index.js, moduleDidLoad]', 'color: green;', 'Failed to generate new cert! Returned error was: \n', failedCert);
+        }).then(function (ret) {
+          sendMessage('httpInit', [pairingCert.cert, pairingCert.privateKey, myUniqueid]).then(function (ret) {
+            restoreUiAfterNaClLoad();
+          }, function (failedInit) {
+            console.error('%c[index.js, moduleDidLoad]', 'color: green;', 'Failed httpInit! Returned error was: ', failedInit);
+          });
+        });
+      } else {
+        sendMessage('httpInit', [pairingCert.cert, pairingCert.privateKey, myUniqueid]).then(function (ret) {
+          restoreUiAfterNaClLoad();
+        }, function (failedInit) {
+          console.error('%c[index.js, moduleDidLoad]', 'color: green;', 'Failed httpInit! Returned error was: ', failedInit);
+        });
+      }
+
+      // load previously connected hosts, which have been killed into an object, and revive them back into a class
+      getData('hosts', function (previousValue) {
+        hosts = previousValue.hosts != null ? previousValue.hosts : {};
+        for (var hostUID in hosts) { // programmatically add each new host.
+          var revivedHost = new NvHTTP(hosts[hostUID].address, myUniqueid, hosts[hostUID].userEnteredAddress);
+          revivedHost.serverUid = hosts[hostUID].serverUid;
+          revivedHost.externalIP = hosts[hostUID].externalIP;
+          revivedHost.hostname = hosts[hostUID].hostname;
+          revivedHost.ppkstr = hosts[hostUID].ppkstr;
+          addHostToGrid(revivedHost);
+        }
+        startPollingHosts();
+        TcSelect.host();
+        console.log('%c[index.js]', 'color: green;', 'Loaded previously connected hosts');
+      });
+    });
+  });
+}
+
+// pair to the given NvHTTP host object.  Returns whether pairing was successful.
+function pairTo(nvhttpHost, onSuccess, onFailure) {
+  if (!pairingCert) {
+    snackbarLog(tr('O app ainda está abrindo. Tente de novo em instantes.'));
+    console.warn('%c[index.js]', 'color: green;', 'User wants to pair, and we still have no cert. Problem = very yes.');
+    onFailure();
+    return;
+  }
+
+  nvhttpHost.pollServer(function (ret) {
+    if (!nvhttpHost.online) {
+      snackbarLog(tr('Não consegui conectar a {0}. Confira se o TizenCast está aberto nele.', nvhttpHost.hostname));
+      console.error('%c[index.js]', 'color: green;', 'Host declared as offline:', nvhttpHost, nvhttpHost.toString()); //Logging both the object and the toString version for text logs
+      onFailure();
+      return;
+    }
+
+    if (nvhttpHost.paired) {
+      onSuccess();
+      return;
+    }
+
+    var randomNumber = String("0000" + cryptoRand(10000)).slice(-4);
+    var pairingDialog = document.querySelector('#pairingDialog');
+    $('#pairingDialogText').html(tr('No computador, clique em <b>Permitir</b> no TizenCast. Esta janela fecha sozinha.<br><br>Código: {0}', randomNumber));
+    pairingDialog.showModal();
+    Navigation.push(Views.PairingDialog);
+
+    $('#cancelPairingDialog').off('click');
+    $('#cancelPairingDialog').on('click', function () {
+      pairingDialog.close();
+      Navigation.pop();
+      if (typeof TcHome !== 'undefined' && TcHome.waiting()) TcHome.show(); // desistiu: volta ao início
+    });
+
+    console.log('%c[index.js]', 'color: green;', 'Sending pairing request to ' + nvhttpHost.hostname + ' with PIN: ' + randomNumber);
+    TizenCast.pair(nvhttpHost, randomNumber);
+    nvhttpHost.pair(randomNumber).then(function () {
+      snackbarLog(tr('Pareamento feito.'));
+      pairingDialog.close();
+      Navigation.pop();
+      onSuccess();
+    }, function (failedPairing) {
+      snackbarLog(tr('Não consegui parear com {0}.', nvhttpHost.hostname));
+      if (nvhttpHost.currentGame != 0) {
+        $('#pairingDialogText').html(tr('{0} está ocupado. Encerre a transmissão para parear.', nvhttpHost.hostname));
+      } else {
+        $('#pairingDialogText').html(tr('Não foi possível parear com {0}.', nvhttpHost.hostname));
+      }
+      console.log('%c[index.js]', 'color: green;', 'Failed API object:', nvhttpHost, nvhttpHost.toString()); //Logging both the object and the toString version for text logs
+      onFailure();
+    });
+  });
+}
+
+function hostChosen(host) {
+
+  if (!host.online) {
+    return;
+  }
+
+  // Avoid delay from other polling during pairing
+  stopPollingHosts();
+
+  api = host;
+  if (!host.paired) {
+    // Still not paired; go to the pairing flow
+    pairTo(host, function () {
+      showApps(host);
+      saveHosts();
+      Navigation.push(Views.Apps);
+    },
+      function () {
+        startPollingHosts();
+        if (typeof TcHome !== 'undefined' && TcHome.waiting()) TcHome.show();
+      });
+  } else {
+    // When we queried again, it was paired, so show apps.
+    showApps(host);
+    Navigation.push(Views.Apps);
+  }
+}
+
+// the `+` was selected on the host grid.
+// give the user a dialog to input connection details for the PC
+function addHost() {
+  var modal = document.querySelector('#addHostDialog');
+  modal.showModal();
+  Navigation.push(Views.AddHostDialog);
+
+  // drop the dialog if they cancel
+  $('#cancelAddHost').off('click');
+  $('#cancelAddHost').on('click', function () {
+    modal.close();
+    Navigation.pop();
+  });
+
+  // try to pair if they continue
+  $('#continueAddHost').off('click');
+  $('#continueAddHost').on('click', function () {
+    var inputHost = $('#dialogInputHost').val();
+    var _nvhttpHost = new NvHTTP(inputHost, myUniqueid, inputHost);
+
+    _nvhttpHost.refreshServerInfoAtAddress(inputHost).then(function (success) {
+      modal.close();
+      Navigation.pop();
+
+      // Check if we already have record of this host. If so,
+      // we'll need the PPK string to ensure our pairing status is accurate.
+      if (hosts[_nvhttpHost.serverUid] != null) {
+        // Update the addresses
+        hosts[_nvhttpHost.serverUid].address = _nvhttpHost.address;
+        hosts[_nvhttpHost.serverUid].userEnteredAddress = _nvhttpHost.userEnteredAddress;
+
+        // Use the host in the array directly to ensure the PPK propagates after pairing
+        pairTo(hosts[_nvhttpHost.serverUid], function () {
+          saveHosts();
+        });
+      }
+      else {
+        pairTo(_nvhttpHost, function () {
+          // Host must be in the grid before starting background polling
+          addHostToGrid(_nvhttpHost);
+          beginBackgroundPollingOfHost(_nvhttpHost);
+          saveHosts();
+        });
+      }
+    }.bind(this),
+      function (failure) {
+        snackbarLog(tr('Não consegui conectar. Confira o IP e se o TizenCast está aberto no computador.'));
+      }.bind(this));
+  });
+}
+
+
+// host is an NvHTTP object
+function addHostToGrid(host, ismDNSDiscovered) {
+
+  var outerDiv = $("<div>", {
+    class: 'host-container mdl-card mdl-shadow--4dp',
+    id: 'host-container-' + host.serverUid,
+    role: 'link',
+    tabindex: 0,
+    'aria-label': host.hostname
+  });
+  var cell = $("<div>", {
+    class: 'mdl-card__title mdl-card--expand',
+    id: 'hostgrid-' + host.serverUid
+  });
+  $(cell).prepend($("<h2>", {
+    class: "mdl-card__title-text",
+    html: host.hostname
+  }));
+  var removalButton = $("<div>", {
+    class: "remove-host",
+    id: "removeHostButton-" + host.serverUid,
+    role: 'button',
+    tabindex: 0,
+    'aria-label': 'Remove host ' + host.hostname
+  });
+  removalButton.off('click');
+  removalButton.click(function () {
+    removeClicked(host);
+  });
+  cell.off('click');
+  cell.click(function () {
+    hostChosen(host);
+  });
+  outerDiv.keypress(function (e) {
+    if (e.keyCode == 13) {
+      hostChosen(host);
+    }
+  });
+  $(outerDiv).append(cell);
+  if (!ismDNSDiscovered) {
+    // we don't have the option to delete mDNS hosts.  So don't show it to the user.
+    $(outerDiv).append(removalButton);
+  }
+  $('#host-grid').append(outerDiv);
+  hosts[host.serverUid] = host;
+  if (ismDNSDiscovered) {
+    hosts[host.serverUid].updateExternalAddressIP4();
+  }
+}
+
+function removeClicked(host) {
+  var deleteHostDialog = document.querySelector('#deleteHostDialog');
+  document.getElementById('deleteHostDialogText').innerHTML =
+    tr('Remover {0} desta TV?', host.hostname);
+  deleteHostDialog.showModal();
+  Navigation.push(Views.DeleteHostDialog);
+
+  $('#cancelDeleteHost').off('click');
+  $('#cancelDeleteHost').on('click', function () {
+    deleteHostDialog.close();
+    Navigation.pop();
+  });
+
+  // locally remove the hostname/ip from the saved `hosts` array.
+  // note: this does not make the host forget the pairing to us.
+  // this means we can re-add the host, and will still be paired.
+  $('#continueDeleteHost').off('click');
+  $('#continueDeleteHost').on('click', function () {
+    var deleteHostDialog = document.querySelector('#deleteHostDialog');
+    stopBackgroundPollingOfHost(host);
+    $('#host-container-' + host.serverUid).remove();
+    delete hosts[host.serverUid]; // remove the host from the array;
+    saveHosts();
+    deleteHostDialog.close();
+    Navigation.pop();
+  });
+}
+
+// puts the CSS style for current app on the app that's currently running
+// and puts the CSS style for non-current app apps that aren't running
+// this requires a hot-off-the-host `api`, and the appId we're going to stylize
+// the function was made like this so that we can remove duplicated code, but
+// not do N*N stylizations of the box art, or make the code not flow very well
+function stylizeBoxArt(freshApi, appIdToStylize) {
+  // If the running game is the good one then style it
+  var el = document.querySelector("#game-" + appIdToStylize);
+  if (freshApi.currentGame === appIdToStylize) {
+    el.classList.add('current-game')
+    el.title += ' (Running)'
+  } else {
+    el.classList.remove('current-game')
+    el.title.replace(' (Running)', '') // TODO: Replace with localized string so make it e.title = game_title
+  }
+}
+
+function sortTitles(list, sortOrder) {
+  return list.sort((a, b) => {
+    var titleA = a.title.toLowerCase();
+    var titleB = b.title.toLowerCase();
+
+    // A - Z
+    if (sortOrder === 'ASC') {
+      if (titleA < titleB) {
+        return -1;
+      }
+      if (titleA > titleB) {
+        return 1;
+      }
+      return 0;
+    }
+
+    // Z - A
+    if (sortOrder === 'DESC') {
+      if (titleA < titleB) {
+        return 1;
+      }
+      if (titleA > titleB) {
+        return -1;
+      }
+      return 0;
+    }
+  });
+}
+
+
+// show the app list
+function showApps(host) {
+  if (!host || !host.paired) { // safety checking. shouldn't happen.
+    console.log('%c[index.js, showApps]', 'color: green;', 'Moved into showApps, but `host` did not initialize properly! Failing.');
+    return;
+  }
+  console.log('%c[index.js, showApps]', 'color: green;', 'Current host object:', host, host.toString()); //Logging both object (for console) and toString-ed object (for text logs)
+  $('#quitCurrentApp').show();
+  $("#gameList .game-container").remove();
+
+  // Show a spinner while the applist loads
+  $('#naclSpinnerMessage').text(tr('Abrindo...'));
+  $('#naclSpinner').css('display', 'inline-block');
+
+  $("div.game-container").remove();
+
+  host.getAppList().then(function (appList) {
+    $('#naclSpinner').hide();
+    $("#game-grid").show();
+
+    if (appList.length == 0) {
+      console.error('%c[index.js, showApps]', 'User\'s applist is empty')
+      var img = new Image()
+      img.src = 'static/res/applist_empty.svg'
+      $('#game-grid').html(img)
+      snackbarLog(tr('O computador não informou o que abrir.'))
+      if (typeof TcHome !== 'undefined') TcHome.show();
+      return; // We stop the function right here
+    }
+    // if game grid is populated, empty it
+    var sortedAppList = sortTitles(appList, 'ASC');
+
+    sortedAppList.forEach(function (app) {
+      if ($('#game-' + app.id).length === 0) {
+        // double clicking the button will cause multiple box arts to appear.
+        // to mitigate this we ensure we don't add a duplicate.
+        // This isn't perfect: there's lots of RTTs before the logic prevents anything
+        var gameCard = document.createElement('div')
+        gameCard.id = 'game-' + app.id
+        gameCard.className = 'game-container mdl-card mdl-shadow--4dp'
+        gameCard.setAttribute('role', 'link')
+        gameCard.tabIndex = 0
+        gameCard.title = app.title
+
+        gameCard.innerHTML = `<div class="game-title">${app.title}</div>`
+
+        gameCard.addEventListener('click', e => {
+          startGame(host, app.id)
+        })
+        gameCard.addEventListener('mouseover', e => {
+          gameCard.focus();
+        });
+        document.querySelector('#game-grid').appendChild(gameCard);
+        // apply CSS stylization to indicate whether the app is active
+        stylizeBoxArt(host, app.id);
+      }
+      var img = new Image();
+      host.getBoxArt(app.id).then(function (resolvedPromise) {
+        img.src = resolvedPromise;
+      }, function (failedPromise) {
+        console.log('%c[index.js, showApps]', 'color: green;', 'Error! Failed to retrieve box art for app ID: ' + app.id + '. Returned value was: ' + failedPromise, '\n Host object:', host, host.toString());
+        img.src = 'static/res/placeholder_error.svg'
+      });
+      img.onload = e => img.classList.add('fade-in');
+      $(gameCard).append(img);
+    });
+    TcSelect.app();
+    if (typeof TcHome !== 'undefined') TcHome.appsReady();
+  }, function (failedAppList) {
+    $('#naclSpinner').hide();
+    if (typeof TcHome !== 'undefined') TcHome.show(); // sem lista não há o que abrir: volta ao início
+    var img = new Image();
+    img.src = 'static/res/applist_error.svg'
+    $("#game-grid").html(img)
+    snackbarLog(tr('Não consegui falar com o computador.'))
+    console.error('%c[index.js, showApps]', 'Failed to get applist from host: ' + host.hostname, '\n Host object:', host, host.toString());
+  });
+
+  showAppsMode();
+}
+
+// set the layout to the initial mode you see when you open moonlight
+function showHostsAndSettingsMode() {
+  console.log('%c[index.js]', 'color: green;', 'Entering "Show apps and hosts" mode');
+  if (window.remotePadDebugLog) {
+    window.remotePadDebugLog('EVENT', 'UI showHostsAndSettingsMode');
+  }
+  $("#main-navigation").show();
+  $(".nav-menu-parent").show();
+  $("#externalAudioBtn").show();
+  $("#mouseLockBtn").show();
+  $("#main-content").children().not("#listener, #loadingSpinner, #naclSpinner").show();
+  $('#game-grid').hide();
+  $('#backIcon').hide();
+  $('#quitCurrentApp').hide();
+  $("#main-content").removeClass("fullscreen");
+  $("#listener").removeClass("fullscreen");
+  Navigation.start();
+  Navigation.pop();
+
+  startPollingHosts();
+  if (typeof TcHome !== 'undefined') TcHome.show();
+}
+
+function showAppsMode() {
+  console.log('%c[index.js]', 'color: green;', 'Entering "Show apps" mode');
+  if (window.remotePadDebugLog) {
+    window.remotePadDebugLog('EVENT', 'UI showAppsMode');
+  }
+  $('#backIcon').show();
+  $("#main-navigation").show();
+  $("#main-content").children().not("#listener, #loadingSpinner, #naclSpinner").show();
+  $("#streamSettings").hide();
+  $(".nav-menu-parent").hide();
+  $("#presetBtn").parent().show(); // a qualidade também pode ser trocada antes de abrir o jogo
+  $("#externalAudioBtn").hide();
+  $("#mouseLockBtn").hide();
+  $("#host-grid").hide();
+  $("#settings").hide();
+  $("#main-content").removeClass("fullscreen");
+  $("#listener").removeClass("fullscreen");
+  $('#loadingSpinner').css('display', 'none');
+  $('body').css('backgroundColor', '#282C38');
+
+  isInGame = false;
+
+  // FIXME: We want to eventually poll on the app screen but we can't now
+  // because it slows down box art loading and we don't update the UI live
+  // anyway.
+  stopPollingHosts();
+  Navigation.start();
+}
+
+
+// O computador não respondeu: avisa e, se a tela do jogo já abriu, volta para a lista.
+function launchFailed(host) {
+  if (TcGame.reset) TcGame.reset();
+  snackbarLogLong(tr('Não consegui falar com o computador. Confira se ele está ligado e na rede.'));
+  if (isInGame) {
+    isInGame = false;
+    Controller.startWatching();
+  }
+  showHostsAndSettingsMode(); // volta para a tela inicial
+}
+
+// start the given appID.  if another app is running, offer to quit it.
+// if the given app is already running, just resume it.
+function startGame(host, appID) {
+  if (!host || !host.paired) {
+    console.error('%c[index.js, startGame]', 'color: green;', 'Attempted to start a game, but `host` did not initialize properly. Host object: ', host);
+    return;
+  }
+
+  // sessão antiga presa no PC: pede ao TizenCast do PC para encerrar antes de abrir
+  host.refreshServerInfo().then(function () {
+    if (host.currentGame != 0) {
+      TizenCast.release(host, function () { launchGame(host, appID); });
+    } else {
+      launchGame(host, appID);
+    }
+  }, function () { launchFailed(host); });
+}
+
+function launchGame(host, appID) {
+  TcGame.streamStarting(appID, host);
+
+  // refresh the server info, because the user might have quit the game.
+  host.refreshServerInfo().then(function (ret) {
+    host.getAppById(appID).then(function (appToStart) {
+
+      if (host.currentGame != 0 && host.currentGame != appID) {
+        host.getAppById(host.currentGame).then(function (currentApp) {
+          var quitAppDialog = document.querySelector('#quitAppDialog');
+          document.getElementById('quitAppDialogText').innerHTML =
+            tr('{0} está aberto no computador. Fechar para continuar?', currentApp.title);
+          quitAppDialog.showModal();
+          Navigation.push(Views.CloseAppDialog);
+          $('#cancelQuitApp').off('click');
+          $('#cancelQuitApp').on('click', function () {
+            quitAppDialog.close();
+            Navigation.pop();
+            showHostsAndSettingsMode();
+          });
+          $('#continueQuitApp').off('click');
+          $('#continueQuitApp').on('click', function () {
+            console.log('[index.js, startGame]', 'color: green;', 'Stopping game, and closing app dialog, and returning');
+            stopGame(host, function () {
+              // please oh please don't infinite loop with recursion
+              startGame(host, appID);
+            });
+            quitAppDialog.close();
+            Navigation.pop();
+          });
+
+          return;
+        }, function (failedCurrentApp) {
+          console.error('[index.js, startGame]', 'color: green;', 'Failed to get the current running app from host! Returned error was:' + failedCurrentApp, '\n Host object:', host, host.toString());
+          launchFailed(host);
+          return;
+        });
+        return;
+      }
+
+      var frameRate = $('#selectFramerate').data('value').toString();
+      var optimize = $("#optimizeGamesSwitch").parent().hasClass('is-checked') ? 1 : 0;
+      var streamWidth = $('#selectResolution').data('value').split(':')[0];
+      var streamHeight = $('#selectResolution').data('value').split(':')[1];
+      // we told the user it was in Mbps. We're dirty liars and use Kbps behind their back.
+      var bitrate = parseInt($("#bitrateSlider").val()) * 1000;
+      var mouse_lock_enabled = $("#mouseLockEnabledSwitch").parent().hasClass('is-checked') ? "1" : "0";
+      console.log('%c[index.js, startGame]', 'color:green;', 'startRequest:' + host.address + ":" + streamWidth + ":" + streamHeight + ":" + frameRate + ":" + bitrate + ":" + optimize + ":" + mouse_lock_enabled);
+
+      var rikey = generateRemoteInputKey();
+      var rikeyid = generateRemoteInputKeyId();
+      var gamepadMask = getConnectedGamepadMask();
+
+      $('#loadingMessage').text(tr('Abrindo o computador...'));
+      playGameMode();
+
+      if (host.currentGame == appID) { // if user wants to launch the already-running app, then we resume it.
+        return host.resumeApp(
+          rikey, rikeyid, 0x030002 // Surround channel mask << 16 | Surround channel count
+        ).then(function (launchResult) {
+          if (!isInGame) return; // saiu enquanto carregava
+          $xml = $($.parseXML(launchResult.toString()));
+          $root = $xml.find('root');
+
+          if ($root.attr('status_code') != 200) {
+            snackbarLog(tr('O computador recusou o pedido (código {0}).', $root.attr('status_code')));
+            isInGame = false;
+            Controller.startWatching();
+            showHostsAndSettingsMode();
+            return;
+          }
+
+          sendMessage('startRequest', [host.address, streamWidth, streamHeight, frameRate,
+          bitrate.toString(), rikey, rikeyid.toString(), mouse_lock_enabled, host.appVersion, host.gfeVersion,
+          $root.find('sessionUrl0').text().trim()
+          ].concat(TcGame.videoOptions()));
+        }, function (failedResumeApp) {
+          console.error('%c[index.js, startGame]', 'color:green;', 'Failed to resume the app! Returned error was' + failedResumeApp);
+          launchFailed(host);
+          return;
+        });
+      }
+
+      var remote_audio_enabled = $("#remoteAudioEnabledSwitch").parent().hasClass('is-checked') ? 1 : 0;
+
+      host.launchApp(appID,
+        streamWidth + "x" + streamHeight + "x" + frameRate,
+        optimize, // DON'T Allow GFE (0) to optimize game settings, or ALLOW (1) to optimize game settings
+        rikey, rikeyid,
+        remote_audio_enabled, // Play audio locally too?
+        0x030002, // Surround channel mask << 16 | Surround channel count
+        gamepadMask
+      ).then(function (launchResult) {
+        if (!isInGame) return; // saiu enquanto carregava
+        $xml = $($.parseXML(launchResult.toString()));
+        $root = $xml.find('root');
+
+        var status_code = $root.attr('status_code')
+        if (status_code != 200) {
+          var status_message = $root.attr('status_message')
+          if (status_code == 4294967295 && status_message == 'Invalid') {
+            // Special case handling an audio capture error which GFE doesn't
+            // provide any useful status message for.
+            status_code = 418;
+            status_message = 'Missing audio capture device. Reinstall GeForce Experience.';
+          }
+          snackbarLog(tr('O computador recusou o pedido (código {0}).', status_code));
+          isInGame = false;
+          Controller.startWatching();
+          showHostsAndSettingsMode();
+          return;
+        }
+
+        sendMessage('startRequest', [host.address, streamWidth, streamHeight, frameRate,
+        bitrate.toString(), rikey, rikeyid.toString(), mouse_lock_enabled, host.appVersion, host.gfeVersion,
+        $root.find('sessionUrl0').text().trim()
+        ].concat(TcGame.videoOptions()));
+      }, function (failedLaunchApp) {
+        console.error('%c[index.js, launchApp]', 'color: green;', 'Failed to launch app width id: ' + appID + '\nReturned error was: ' + failedLaunchApp);
+        launchFailed(host);
+        return;
+      });
+
+    }, function () { launchFailed(host); });
+  }, function () { launchFailed(host); });
+}
+
+function playGameMode() {
+  console.log('%c[index.js, playGameMode]', 'color:green;', 'Entering play game mode');
+  if (window.remotePadDebugLog) {
+    window.remotePadDebugLog('EVENT', 'UI playGameMode');
+  }
+  isInGame = true;
+  if (typeof TcHome !== 'undefined') { TcHome.hide(); TcHome.wait(true); } // reconexão pode partir da tela inicial
+  Controller.stopWatching(); // Hand off controller to NaCl, stop JS polling
+
+  $("#main-navigation").hide();
+  $("#main-content").children().not("#listener, #loadingSpinner").hide();
+  $("#main-content").addClass("fullscreen");
+  $("#listener").addClass("fullscreen");
+
+  // Hide the NaCl module until the first frame is rendered
+  $("#nacl_module")[0].style.opacity = 0.0
+
+  fullscreenNaclModule();
+  $('#loadingSpinner').css('display', 'inline-block');
+  Navigation.stop();
+}
+
+// Maximize the size of the nacl module by scaling and resizing appropriately
+function fullscreenNaclModule() {
+  var streamWidth = $('#selectResolution').data('value').split(':')[0];
+  var streamHeight = $('#selectResolution').data('value').split(':')[1];
+  var screenWidth = window.innerWidth;
+  var screenHeight = window.innerHeight;
+
+  var xRatio = screenWidth / streamWidth;
+  var yRatio = screenHeight / streamHeight;
+
+  var zoom = Math.min(xRatio, yRatio);
+
+  var module = $("#nacl_module")[0];
+  module.width = zoom * streamWidth;
+  module.height = zoom * streamHeight;
+  module.style.marginTop = ((screenHeight - module.height) / 2) + "px";
+}
+
+function stopGameWithConfirmation() {
+  if (api.currentGame === 0) {
+    snackbarLog(tr('Nada estava aberto.'));
+  } else {
+    api.getAppById(api.currentGame).then(function (currentGame) {
+      var quitAppDialog = document.querySelector('#quitAppDialog');
+      document.getElementById('quitAppDialogText').innerHTML =
+        tr('Fechar {0}? O que não foi salvo será perdido.', currentGame.title);
+      quitAppDialog.showModal();
+      Navigation.push(Views.CloseAppDialog);
+      $('#cancelQuitApp').off('click');
+      $('#cancelQuitApp').on('click', function () {
+        console.log('%c[index.js, stopGameWithConfirmation]', 'color:green;', 'Closing app dialog, and returning');
+        quitAppDialog.close();
+        Navigation.pop();
+      });
+      $('#continueQuitApp').off('click');
+      $('#continueQuitApp').on('click', function () {
+        console.log('%c[index.js, stopGameWithConfirmation]', 'color:green;', 'Stopping game, and closing app dialog, and returning');
+        stopGame(api);
+        quitAppDialog.close();
+        Navigation.pop();
+      });
+
+    });
+  }
+}
+
+function stopGame(host, callbackFunction) {
+  isInGame = false;
+  Controller.startWatching(); // Return controller to JS for menu navigation
+
+  if (!host.paired) {
+    return;
+  }
+
+  var failed = function (error) {
+    console.error('%c[index.js, stopGame]', 'color:green;', 'Failed to stop the game: ' + error);
+    launchFailed(host);
+  };
+  host.refreshServerInfo().then(function (ret) {
+    host.getAppById(host.currentGame).then(function (runningApp) {
+      if (!runningApp) {
+        snackbarLog(tr('Nada estava aberto.'));
+        return;
+      }
+      var appName = runningApp.title;
+      snackbarLog(tr('Fechando {0}', appName));
+      host.quitApp().then(function (ret2) {
+        host.refreshServerInfo().then(function (ret3) { // refresh to show no app is currently running.
+          showHostsAndSettingsMode();
+          if (typeof (callbackFunction) === "function") callbackFunction();
+        }, failed);
+      }, failed);
+    }, failed);
+  }, failed);
+}
+
+var indexedDB = null;
+var dbVersion = 1.0;
+var db = null;
+var dbName = 'GameStreamingDB';
+var storeName = 'GameStreamingStore';
+
+// Based on example from
+// https://hacks.mozilla.org/2012/02/storing-images-and-files-in-indexeddb/
+function createObjectStore(dataBase) {
+  if (!dataBase.objectStoreNames.contains(storeName)) {
+    dataBase.createObjectStore(storeName);
+  }
+}
+
+function openIndexDB(callback) {
+  if (db) {
+    // Database already opened
+    callback();
+    return;
+  }
+
+  console.log('Opening IndexDB');
+
+  if (!indexedDB) {
+    indexedDB = self.indexedDB;
+  }
+
+  // Create/open database
+  var request = indexedDB.open(dbName, dbVersion);
+
+  request.onerror = function(event) {
+    console.error('Error creating/accessing IndexedDB database', event);
+  };
+
+  request.onsuccess = function(event) {
+    console.log('Success creating/accessing IndexedDB database');
+    db = request.result;
+
+    db.onerror = function(event) {
+      console.error('Error creating/accessing IndexedDB database', event);
+    };
+
+    callback();
+  };
+
+  request.onupgradeneeded = function(event) {
+    createObjectStore(event.target.result);
+  };
+}
+
+function callCb(key, value, callbackFunction) {
+  var obj = {};
+  obj[key] = value;
+  callbackFunction(obj);
+}
+
+function getData(key, callbackFunction) {
+  var cb = function() {
+    try {
+      var transaction = db.transaction(storeName, 'readonly');
+      var readRequest = transaction.objectStore(storeName).get(key);
+
+      // Retrieve the data that was stored
+      readRequest.onsuccess = function(event) {
+        console.log('Read data from the DB key: ' +
+                    key + ' value: '+ readRequest.result);
+        var value = null;
+        if (readRequest.result) {
+          value = JSON.parse(readRequest.result);
+        }
+
+        callCb(key, value, callbackFunction);
+      };
+
+      transaction.onerror = function(e) {
+        console.error('Error reading data at key: "' + key +
+                      '" from IndexDB: ' + e);
+        callCb(key, value, callbackFunction);
+      };
+    } catch (e) {
+      console.log('getData: caught exception while reading key:' + key);
+      console.error(e);
+
+      callCb(key, value, callbackFunction);
+    }
+  };
+
+  if (db) {
+    cb();
+  } else {
+    openIndexDB(cb);
+  }
+}
+
+function storeData(key, data, callbackFunction) {
+  var cb = function () {
+    try {
+      var transaction = db.transaction(storeName, 'readwrite'); //open a transaction to the database
+      var put = transaction.objectStore(storeName).put(
+        JSON.stringify(data), key);
+
+      transaction.oncomplete = function (e) {
+        console.log('Data at key: ' + key + ' stored as: ' + JSON.stringify(data));
+        if (callbackFunction) {
+          callbackFunction();
+        }
+      };
+
+      transaction.onerror = function (e) {
+        console.error('Error storing data in IndexDB: ' + e);
+      };
+    } catch (e) {
+      console.log('storeData: caught exception while storing key:' + key);
+      console.error(e);
+    }
+  };
+
+  if (db) {
+    cb();
+  } else {
+    openIndexDB(cb);
+  }
+}
+
+function saveResolution() {
+  var chosenResolution = $(this).data('value');
+  $('#selectResolution').text($(this).text()).data('value', chosenResolution);
+  storeData('resolution', chosenResolution, null);
+  updateDefaultBitrate();
+  Navigation.pop();
+}
+
+function saveOptimize() {
+  // MaterialDesignLight uses the mouseup trigger, so we give it some time to change the class name before
+  // checking the new state
+  setTimeout(function () {
+    var chosenOptimize = $("#optimizeGamesSwitch").parent().hasClass('is-checked');
+    console.log('%c[index.js, saveOptimize]', 'color: green;', 'Saving optimize state : ' + chosenOptimize);
+    storeData('optimize', chosenOptimize, null);
+  }, 100);
+}
+
+function saveFramerate() {
+  var chosenFramerate = $(this).data('value');
+  $('#selectFramerate').text($(this).text()).data('value', chosenFramerate);
+  storeData('frameRate', chosenFramerate, null);
+  updateDefaultBitrate();
+  Navigation.pop();
+}
+
+
+
+// storing data in chrome.storage takes the data as an object, and shoves it into JSON to store
+// unfortunately, objects with function instances (classes) are stripped of their function instances when converted to a raw object
+// so we cannot forget to revive the object after we load it.
+function saveHosts() {
+  storeData('hosts', hosts, null);
+  if (typeof TcScreens !== 'undefined') TcScreens.refresh();
+}
+
+function saveBitrate() {
+  storeData('bitrate', $('#bitrateSlider').val(), null);
+  if (typeof TcQuality !== 'undefined') TcQuality.refresh();
+}
+
+function saveRemoteAudio() {
+  // MaterialDesignLight uses the mouseup trigger, so we give it some time to change the class name before
+  // checking the new state
+  setTimeout(function () {
+    var remoteAudioState = $("#remoteAudioEnabledSwitch").parent().hasClass('is-checked');
+    console.log('%c[index.js, saveRemoteAudio]', 'color: green;', 'Saving remote audio state : ' + remoteAudioState);
+    storeData('remoteAudio', remoteAudioState, null);
+  }, 100);
+}
+
+function saveMouseLock() {
+  // MaterialDesignLight uses the mouseup trigger, so we give it some time to change the class name before
+  // checking the new state
+  setTimeout(function () {
+    var mouseLockState = $("#mouseLockEnabledSwitch").parent().hasClass('is-checked');
+    console.log('%c[index.js, saveMouseLock]', 'color: green;', 'Saving mouse lock state : ' + mouseLockState);
+    storeData('mouseLock', mouseLockState, null);
+  }, 100);
+}
+
+function updateDefaultBitrate() {
+  var res = $('#selectResolution').data('value');
+  var frameRate = $('#selectFramerate').data('value').toString();
+
+  // These quality presets include video resolution like 480p, 720p, 1080p, 1440p, 2160p (4K) and video frame rate like 30 FPS and 60 FPS
+  if (res === "858:480") {
+    if (frameRate === "30") { // 480p, 30 FPS
+      $('#bitrateSlider')[0].MaterialSlider.change('2');
+    } else { // 480p, 60 FPS
+      $('#bitrateSlider')[0].MaterialSlider.change('4');
+    }
+  } else if (res === "1280:720") {
+    if (frameRate === "30") { // 720p, 30 FPS
+      $('#bitrateSlider')[0].MaterialSlider.change('5');
+    } else { // 720p, 60 FPS
+      $('#bitrateSlider')[0].MaterialSlider.change('10');
+    }
+  } else if (res === "1920:1080") {
+    if (frameRate === "30") { // 1080p, 30 FPS
+      $('#bitrateSlider')[0].MaterialSlider.change('30');
+    } else { // 1080p, 60 FPS
+      $('#bitrateSlider')[0].MaterialSlider.change('60');
+    }
+  } else if (res === "2560:1440") {
+    if (frameRate === "30") { // 1440p, 30 FPS
+      $('#bitrateSlider')[0].MaterialSlider.change('20');
+    } else { // 1440p, 60 FPS
+      $('#bitrateSlider')[0].MaterialSlider.change('40');
+    }
+  } else if (res === "3840:2160") {
+    if (frameRate === "30") { // 2160p (4K), 30 FPS
+      $('#bitrateSlider')[0].MaterialSlider.change('40');
+    } else { // 2160p (4K), 60 FPS
+      $('#bitrateSlider')[0].MaterialSlider.change('80');
+    }
+  } else { // unrecognized option. In case someone screws with the JS to add custom resolutions
+    $('#bitrateSlider')[0].MaterialSlider.change('10');
+  }
+
+  updateBitrateField();
+  saveBitrate();
+}
+
+function initSamsungKeys() {
+  console.log('initializing keys');
+
+  var handler = {
+    initRemoteController: true,
+    buttonsToRegister: [
+      // https://developer.samsung.com/tv/develop/guides/user-interaction/keyboardime
+      'ColorF0Red',    // F1
+      'ColorF1Green',  // F2
+      'ColorF2Yellow', // F3
+      'ColorF3Blue',   // F4
+      // Not working...
+      //'SmartHub',      // F5
+      'Source',        // F6
+      'ChannelList',   // F7
+      'ChannelDown',   // F11
+      'ChannelUp',     // F12
+    ],
+    onKeydownListener: remoteControllerHandler
+  };
+
+  console.log('Initializing SamsungTV platform');
+  platformOnLoad(handler);
+}
+
+function onWindowLoad() {
+  console.log('%c[index.js]', 'color: green;', 'Moonlight\'s main window loaded');
+  // don't show the game selection div
+  $('#gameSelection').css('display', 'none');
+  console.log('load stored resolution prefs');
+  getData('resolution', function (previousValue) {
+    if (previousValue.resolution != null) {
+      $('.resolutionMenu li').each(function () {
+        if ($(this).data('value') === previousValue.resolution) {
+          $('#selectResolution').text($(this).text()).data('value', previousValue.resolution);
+        }
+      });
+    }
+  });
+
+  loadProductInfos();
+  
+  console.log('Load stored remote audio prefs');
+  getData('remoteAudio', function (previousValue) {
+    if (previousValue.remoteAudio == null) {
+      document.querySelector('#externalAudioBtn').MaterialIconToggle.uncheck();
+    } else if (previousValue.remoteAudio == false) {
+      document.querySelector('#externalAudioBtn').MaterialIconToggle.uncheck();
+    } else {
+      document.querySelector('#externalAudioBtn').MaterialIconToggle.check();
+    }
+  });
+
+  console.log('load stored framerate prefs');
+  getData('frameRate', function (previousValue) {
+    if (previousValue.frameRate != null) {
+      $('.framerateMenu li').each(function () {
+        if ($(this).data('value') === previousValue.frameRate) {
+          $('#selectFramerate').text($(this).text()).data('value', previousValue.frameRate);
+        }
+      });
+    }
+  });
+
+  console.log('load stored optimization prefs');
+  getData('optimize', function (previousValue) {
+    if (previousValue.optimize == null) {
+      document.querySelector('#optimizeGamesBtn').MaterialIconToggle.check();
+    } else if (previousValue.optimize == false) {
+      document.querySelector('#optimizeGamesBtn').MaterialIconToggle.uncheck();
+    } else {
+      document.querySelector('#optimizeGamesBtn').MaterialIconToggle.check();
+    }
+  });
+
+  console.log('load stored bitrate prefs');
+  getData('bitrate', function (previousValue) {
+    $('#bitrateSlider')[0].MaterialSlider.change(previousValue.bitrate != null ? previousValue.bitrate : '20');
+    updateBitrateField();
+  });
+
+  initSamsungKeys();
+  
+   // DEBUG: dump all supported input device keys
+  try {
+    var supportedKeys = tizen.tvinputdevice.getSupportedKeys();
+    for (var i = 0; i < supportedKeys.length; i++) {
+      console.log('[index.js, supportedKeys] name=' + supportedKeys[i].name + ' code=' + supportedKeys[i].code);
+    }
+  } catch(e) {
+    console.log('[index.js, supportedKeys] failed:', e);
+  }
+}
+
+
+window.onload = onWindowLoad;
+
+// Required on TizenTV, to get gamepad events.
+window.addEventListener('gamepadconnected', function (event) {
+  var connectedGamepad = event.gamepad;
+  console.log('%c[index.js, gamepadconnected] gamepad connected: ', 'color: green;', connectedGamepad);
+
+  // Wrapped in try/catch - Tizen 4.0 may crash on vibrationActuator access
+  try {
+    if (connectedGamepad.vibrationActuator && connectedGamepad.vibrationActuator.playEffect) {
+      console.log('Gamepad supports vibration.');
+      connectedGamepad.vibrationActuator.playEffect('dual-rumble', {
+        duration: 1000,
+        strongMagnitude: 1.0,
+        weakMagnitude: 1.0
+      });
+    } else {
+      console.log('Gamepad does not support vibration.');
+    }
+  } catch(e) {
+    console.log('Gamepad vibration not supported on this Tizen version:', e);
+  }
+});

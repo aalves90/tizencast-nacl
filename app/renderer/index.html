@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<title>TizenCast NaCl</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <svg class="logo" viewBox="0 0 512 512" width="44" height="44" xmlns="http://www.w3.org/2000/svg">
+    <defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0d47a1"/><stop offset="1" stop-color="#29b6f6"/></linearGradient></defs>
+    <rect width="512" height="512" rx="110" fill="url(#lg)"/>
+    <rect x="96" y="124" width="320" height="206" rx="22" fill="none" stroke="#fff" stroke-width="22"/>
+    <rect x="218" y="352" width="76" height="22" rx="6" fill="#fff"/><rect x="176" y="380" width="160" height="24" rx="12" fill="#fff"/>
+    <circle cx="150" cy="284" r="16" fill="#fff"/>
+    <g fill="none" stroke="#fff" stroke-width="18" stroke-linecap="round"><path d="M150 244 a40 40 0 0 1 40 40"/><path d="M150 204 a80 80 0 0 1 80 80"/><path d="M150 164 a120 120 0 0 1 120 120"/></g>
+  </svg>
+  <div><h1>TizenCast NaCl <small class="by">by aalves90</small></h1><p class="sub">Joga e usa o PC na sua TV Samsung, com vídeo em tempo real · somente TVs com NaCl (2017 a 2021)</p></div>
+  <select id="lang" class="lang" aria-label="Idioma / Language"><option value="pt">Português</option><option value="en">English</option><option value="es">Español</option></select>
+  <span id="ver" class="ver"></span>
+</header>
+
+<main>
+<!-- ===== PAINEL ===== -->
+<section id="view-dash">
+  <div class="status" id="statusBox"><span class="dot" id="dot"></span><div><b id="statusTitle">Iniciando...</b><div id="statusSub" class="muted"></div></div></div>
+
+  <div class="card hidden" id="pairCard">
+    <h3>Pedido de pareamento</h3>
+    <div class="row"><span id="pairText"></span><span><button class="primary" id="btnAllow">Permitir</button> <button id="btnDeny">Recusar</button></span></div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h3>Dados para a TV</h3>
+      <div class="kv"><span>IP do PC</span><b id="pcIp" class="big">-</b><button class="mini" data-copy="pcIp">Copiar</button></div>
+      <p class="muted small">Na primeira vez a TV pede pareamento e aparece aqui um botão <b>Permitir</b>. Depois ela conecta sozinha.</p>
+      <label class="row"><span>Monitor mostrado na TV</span><select id="monitor"></select></label>
+    </div>
+
+    <div class="card">
+      <h3>Sistema</h3>
+      <div class="row"><span>Motor de vídeo</span><span id="sunState" class="pill">iniciando...</span></div>
+      <div class="row"><span>Rede / firewall</span><span id="fwState" class="pill">verificando...</span><button class="mini hidden" id="btnFw">Liberar</button></div>
+      <p id="netWarn" class="warn hidden"></p><button class="mini hidden" id="btnNet">Mudar a rede para Privada</button>
+      <label class="row switch"><span>Iniciar junto com o Windows</span><input type="checkbox" id="autostart"></label>
+      <label class="row switch" title="A TV não consegue acordar o PC."><span>Manter o PC acordado (sem suspensão)</span><input type="checkbox" id="keepawake"></label>
+    </div>
+  </div>
+
+  <div class="actions">
+    <button class="primary" id="btnWizard">Instalar o app em uma TV</button>
+    <button id="btnLogs">Ver registros</button>
+    <button id="btnHide">Minimizar para a bandeja</button>
+  </div>
+
+  <div class="card howto">
+    <h3>Como usar no dia a dia</h3>
+    <ol>
+      <li>Deixe este programa aberto ou na bandeja (ele inicia com o Windows).</li>
+      <li>Na TV, abra o app <b>TizenCast NaCl</b> em Apps. Ele conecta sozinho.</li>
+      <li>Na TV, escolha o PC e abra <b>Desktop</b>.</li>
+    </ol>
+  </div>
+  <pre id="logBox" class="log hidden"></pre>
+</section>
+
+<!-- ===== ASSISTENTE ===== -->
+<section id="view-wizard" class="hidden">
+  <ol class="stepper" id="stepper">
+    <li>Preparar</li><li>Achar a TV</li><li>Modo Desenvolvedor</li><li>Instalar</li><li>Pronto</li>
+  </ol>
+
+  <div class="step" id="s1">
+    <h2>1. Preparar este PC</h2>
+    <p>Vou conferir se está tudo pronto para a TV conseguir falar com este computador.</p>
+    <ul class="checks">
+      <li id="ck-bridge"><span class="ic">…</span> Motor de vídeo em execução</li>
+      <li id="ck-fw"><span class="ic">…</span> Firewall liberado para a TV <button class="mini hidden" id="btnFw2">Liberar agora</button></li>
+      <li id="ck-net"><span class="ic">…</span><span class="t">Rede configurada como Privada</span> <button class="mini hidden" id="btnNet2">Mudar para Privada</button></li>
+    </ul>
+    <p class="muted small">Dica: o PC e a TV precisam estar na <b>mesma rede</b> (de preferência o PC no cabo e a TV no Wi-Fi 5 GHz). Rede de convidados costuma bloquear.</p>
+    <div class="nav"><button id="w-cancel1">Voltar ao painel</button><button class="primary" id="w-next1">Continuar</button></div>
+  </div>
+
+  <div class="step hidden" id="s2">
+    <h2>2. Achar a sua TV</h2>
+    <p>Ligue a TV e deixe-a na mesma rede. Depois clique em <b>Procurar TV</b>.</p>
+    <button class="primary" id="btnScan">Procurar TV na rede</button>
+    <div id="scanMsg" class="muted small"></div>
+    <div id="tvList" class="tvlist"></div>
+    <details><summary>Não achou? Digite o IP da TV</summary>
+      <p class="muted small">Na TV: Configurações › Geral › Rede › Status da rede › Configurações de IP.</p>
+      <div class="inline"><input id="manualIp" placeholder="ex.: 192.168.0.132"><button id="btnManual">Usar este IP</button></div>
+    </details>
+    <div class="nav"><button id="w-back2">Voltar</button><button class="primary" id="w-next2" disabled>Continuar</button></div>
+  </div>
+
+  <div class="step hidden" id="s3">
+    <h2>3. Ligar o Modo Desenvolvedor na TV</h2>
+    <p>É isso que permite instalar o app. Faça com o controle remoto da TV (<b id="tvName"></b>):</p>
+    <ol class="how">
+      <li>Aperte <b>Home</b> e abra <b>Apps</b>.</li>
+      <li>Digite <b>1 2 3 4 5</b> com os números do controle (se não houver teclado numérico, use o botão <b>123</b> / "Número" para abrir o teclado na tela).</li>
+      <li>Vai abrir a janela <b>Developer mode</b>. Coloque em <b>ON</b>.</li>
+      <li>Em <b>Host PC IP</b>, digite o IP deste computador: <b class="big" id="hostIp">-</b> <button class="mini" data-copy="hostIp">Copiar</button>
+        <div id="otherIps" class="muted small"></div></li>
+      <li>Confirme com <b>OK</b>. Aparece um pedido para <b>reiniciar a TV</b>.</li>
+      <li><b>Desligue a TV pelo controle e tire da tomada por 30 segundos</b>. Ligue de novo e espere ela abrir.</li>
+    </ol>
+    <div class="detect" id="detect"><span class="dot wait"></span><span id="detectText">Aguardando o Modo Desenvolvedor da TV...</span></div>
+    <div class="nav"><button id="w-back3">Voltar</button><button id="btnCheckNow">Verificar agora</button><button class="primary" id="w-next3" disabled>Continuar</button></div>
+  </div>
+
+  <div class="step hidden" id="s4">
+    <h2>4. Instalar o app na TV</h2>
+    <p>Mantenha a TV ligada. Isso leva menos de um minuto.</p>
+    <div class="bar"><div id="barFill"></div></div>
+    <div id="instText" class="muted">Pronto para instalar.</div>
+    <div id="instErr" class="warn hidden"></div>
+    <div class="nav"><button id="w-back4">Voltar</button><button class="primary" id="btnInstall">Instalar na TV</button></div>
+  </div>
+
+  <div class="step hidden" id="s5">
+    <h2>5. Pronto! Agora é só abrir na TV</h2>
+    <p>O app <b>TizenCast NaCl</b> foi instalado. Na TV, vá em <b>Apps</b>, abra o <b>TizenCast NaCl</b>, adicione o PC com o IP abaixo e selecione-o.</p>
+    <div class="final"><div><span>IP do PC</span><b id="fIp">-</b></div></div>
+    <p class="muted small">Quando a TV pedir pareamento, clique em <b>Permitir</b> no painel deste programa.</p>
+    <div class="nav"><button id="btnLaunch">Abrir o app na TV agora</button><button class="primary" id="w-finish">Concluir</button></div>
+    <div id="launchMsg" class="muted small"></div>
+  </div>
+</section>
+</main>
+<script src="i18n.js"></script>
+<script src="renderer.js"></script>
+</body>
+</html>

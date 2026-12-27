@@ -1,0 +1,27 @@
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;background:#000;color:#eee;font-family:Arial,Helvetica,sans-serif;overflow:hidden}
+.hidden{display:none!important}
+.screen{position:absolute;left:0;top:0;width:100%;height:100%}
+#connect{display:flex;flex-direction:column;align-items:center;justify-content:center;background:#10151c}
+#connect h1{font-size:64px;margin:0 0 4px;color:#4fc3f7}
+.sub{font-size:26px;color:#8fa3b5;margin:0 0 40px}
+label{font-size:24px;color:#aab;margin:14px 0 6px}
+input[type=text]{width:620px;font-size:34px;padding:12px 16px;background:#1b2430;color:#fff;border:3px solid #33404f;border-radius:8px}
+input:focus,button:focus{outline:none;border-color:#4fc3f7;box-shadow:0 0 0 4px rgba(79,195,247,.4)}
+button{margin-top:30px;font-size:34px;padding:14px 60px;background:#0277bd;color:#fff;border:3px solid #0277bd;border-radius:8px}
+.msg{font-size:26px;color:#ff8a80;min-height:34px;margin-top:20px}
+#video{position:absolute;left:0;top:0;width:100%;height:100%;background:#000;object-fit:contain}
+#hud{position:absolute;left:20px;top:20px;padding:8px 8px 4px;background:rgba(0,0,0,.72);border-radius:8px}
+#hudtxt{font:20px monospace;color:#9f9;white-space:pre;margin:0 0 8px 8px;min-height:84px}
+#graph{display:block;width:640px;height:332px}
+.logo{margin-bottom:10px}
+#badge{position:absolute;right:20px;top:20px;padding:6px 14px;background:rgba(0,0,0,.55);font-size:22px;border-radius:6px;opacity:0;transition:opacity .4s}
+#badge.on{opacity:1}
+#menu{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);min-width:760px;padding:30px 40px;background:rgba(16,21,28,.96);border:2px solid #33404f;border-radius:12px}
+#menu h2{margin:0 0 14px;font-size:38px;color:#4fc3f7}
+#menu ul{list-style:none;margin:0;padding:0}
+#menu li{font-size:32px;padding:12px 16px;border-radius:6px}
+#menu li.sel{background:#0277bd}
+.help{font-size:20px;color:#8fa3b5;margin-top:18px;line-height:1.5}
+#textbox{position:absolute;left:0;right:0;bottom:60px;text-align:center}
+#textbox input{width:1100px}

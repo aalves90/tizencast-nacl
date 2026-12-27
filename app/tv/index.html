@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>TizenCast</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="style.css">
+<script src="$WEBAPIS/webapis/webapis.js" onerror="void 0"></script>
+</head>
+<body>
+<div id="connect" class="screen">
+  <svg class="logo" viewBox="0 0 512 512" width="140" height="140" xmlns="http://www.w3.org/2000/svg">
+    <defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0d47a1"/><stop offset="1" stop-color="#29b6f6"/></linearGradient></defs>
+    <rect width="512" height="512" rx="110" fill="url(#lg)"/>
+    <rect x="96" y="124" width="320" height="206" rx="22" fill="none" stroke="#fff" stroke-width="22"/>
+    <rect x="218" y="352" width="76" height="22" rx="6" fill="#fff"/>
+    <rect x="176" y="380" width="160" height="24" rx="12" fill="#fff"/>
+    <circle cx="150" cy="284" r="16" fill="#fff"/>
+    <g fill="none" stroke="#fff" stroke-width="18" stroke-linecap="round">
+      <path d="M150 244 a40 40 0 0 1 40 40"/><path d="M150 204 a80 80 0 0 1 80 80"/><path d="M150 164 a120 120 0 0 1 120 120"/>
+    </g>
+  </svg>
+  <h1>TizenCast</h1>
+  <p class="sub">Replica a tela do PC na TV</p>
+  <label>IP do PC (ex.: 192.168.0.10:8080)</label>
+  <input id="host" type="text" autocomplete="off">
+  <label>PIN (mostrado no console da ponte)</label>
+  <input id="pin" type="text" inputmode="numeric" maxlength="6" autocomplete="off">
+  <button id="go">Conectar</button>
+  <p id="msg" class="msg"></p>
+  <p id="ver0" style="opacity:.5;font-size:14px;margin-top:10px"></p>
+</div>
+
+<div id="stage" class="screen hidden">
+  <video id="video" autoplay></video>
+  <div id="hud" class="hidden"><div id="hudtxt"></div><canvas id="graph" width="640" height="332"></canvas></div>
+  <div id="badge"></div>
+  <div id="menu" class="hidden">
+    <h2>Menu <small id="ver" style="font-size:.5em;opacity:.6"></small></h2>
+    <ul>
+      <li data-a="resume">Continuar</li>
+      <li data-a="mode">Alternar modo (mouse / teclado)</li>
+      <li data-a="text">Digitar texto</li>
+      <li data-a="game"><span id="gamelabel"></span></li>
+      <li data-a="gp"><span id="gplabel"></span></li>
+      <li data-a="quality"><span id="qlabel"></span></li>
+      <li data-a="lat"><span id="llabel"></span></li>
+      <li data-a="mon"><span id="mlabel"></span></li>
+      <li data-a="speed"><span id="slabel"></span></li>
+      <li data-a="hud">Mostrar/ocultar gráfico de desempenho</li>
+      <li data-a="disconnect">Desconectar</li>
+      <li data-a="forget">Desconectar e esquecer IP/PIN salvos</li>
+      <li data-a="exit">Sair do app</li>
+    </ul>
+    <p class="help">Remoto: setas=mover, OK=clique, Vermelho=clique direito, Verde=texto,<br>
+      Amarelo=modo mouse/teclado, Azul=estatísticas, CH+/CH-=rolar, Voltar=menu<br>
+      Controle: esq.=WASD, dir.=mouse, RT/LT=cliques, A=Espaço B=Ctrl X=R Y=E LB=Q RB=F Start=Esc</p>
+  </div>
+  <div id="textbox" class="hidden">
+    <input id="textin" type="text" autocomplete="off" placeholder="Texto para digitar no PC (Enter envia)">
+  </div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

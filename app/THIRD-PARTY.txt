@@ -1,0 +1,17 @@
+TizenCast - componentes de terceiros incluídos
+
+1. FFmpeg (ffmpeg.exe) - build "full" da gyan.dev (https://www.gyan.dev/ffmpeg/builds/).
+   FFmpeg é software livre; esta build é licenciada sob GPL v3. Código-fonte e licença:
+   https://ffmpeg.org/ e https://github.com/FFmpeg/FFmpeg
+   O ffmpeg.exe é executado como programa separado (não é ligado ao código do TizenCast).
+
+2. sdb (Smart Development Bridge) - ferramenta de linha de comando do Tizen, usada para instalar o app na TV.
+   Origem: Tizen Studio (https://developer.tizen.org/). Código-fonte do sdb: https://review.tizen.org/git/?p=sdk/tools/sdb.git
+   Confirme os termos de redistribuição do Tizen Studio antes de distribuir o instalador publicamente.
+
+3. Electron (https://www.electronjs.org/) - licença MIT. Node.js - licença MIT.
+4. ws (https://github.com/websockets/ws) - licença MIT.
+
+Motor de video: Sunshine 2026.914.233613 (LizardByte), licenca GPL-3.0.
+Codigo-fonte: https://github.com/LizardByte/Sunshine
+App da TV: baseado em moonlight-tizen-nacl, licenca GPL-3.0.

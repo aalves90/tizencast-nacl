@@ -1,0 +1,27 @@
+# Só o código entra: o resto são ferramentas, caches, pacotes e testes antigos
+/*
+!/.gitignore
+!/LEIA-ME.md
+!/app/
+!/moonlight-src/
+!/scripts/
+!/docs/
+
+node_modules/
+/app/dist/
+/app/vendor/
+*.log
+*.err
+/moonlight-src/.github/
+/moonlight-src/.git*
+
+# chaves e certificados nunca entram
+*.p12
+*.pfx
+*.pem
+*.key
+*.pwd
+*.wgt
+*.msi
+profiles.xml
+conf.ini

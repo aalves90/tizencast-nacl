@@ -1,0 +1,1 @@
+Pasta exigida pelo motor de video do TizenCast. Nao apague.

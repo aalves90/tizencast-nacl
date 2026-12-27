@@ -1,0 +1,79 @@
+{
+  "name": "tizencast",
+  "productName": "TizenCast",
+  "version": "2.1.1",
+  "description": "Espelha a tela do PC na TV Samsung Tizen e permite controlar o PC pelo controle remoto. Somente para TVs Samsung com NaCl (2017 a 2021).",
+  "author": "aalves90",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win msi"
+  },
+  "build": {
+    "appId": "com.tizencast.app",
+    "productName": "TizenCast",
+    "copyright": "by aalves90",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "engine.js",
+      "preload.js",
+      "sunshine.js",
+      "tvlink.js",
+      "focus.js",
+      "focus.ps1",
+      "renderer/**/*",
+      "build/icon.png",
+      "package.json",
+      "build/icon.ico",
+      "!renderer/audio*"
+    ],
+    "extraResources": [
+      {
+        "from": "vendor/sdb",
+        "to": "sdb"
+      },
+      {
+        "from": "vendor/wgt",
+        "to": "wgt"
+      },
+      {
+        "from": "THIRD-PARTY.txt",
+        "to": "THIRD-PARTY.txt"
+      },
+      {
+        "from": "build/engine-config",
+        "to": "engine/config"
+      },
+      {
+        "from": "vendor/sunshine",
+        "to": "engine",
+        "filter": [
+          "**/*",
+          "!config/**"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        "msi"
+      ],
+      "icon": "build/icon.ico"
+    },
+    "msi": {
+      "oneClick": false,
+      "perMachine": true,
+      "runAfterFinish": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "TizenCast NaCl",
+      "artifactName": "TizenCast NaCl ${version}.${ext}"
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  }
+}

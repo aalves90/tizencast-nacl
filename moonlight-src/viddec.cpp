@@ -1,0 +1,683 @@
+#include "moonlight.hpp"
+#include "tvplayer.hpp"
+
+extern "C" int TizenCastPermissiveVideo; // moonlight-common-c/src/VideoDepacketizer.c
+
+#include <GLES2/gl2.h>
+#include <GLES2/gl2ext.h>
+
+#include "ppapi/lib/gl/gles2/gl2ext_ppapi.h"
+#include "ppapi/c/ppb_compositor.h"
+#include "ppapi/c/samsung/ppb_video_decoder_samsung.h"
+
+#include <h264_stream.h>
+#include <string>
+#include <sstream>
+#include <sys/time.h>
+
+#define INITIAL_DECODE_BUFFER_LEN 128 * 1024
+
+static unsigned char* s_DecodeBuffer;
+static unsigned int s_DecodeBufferLength;
+static int s_LastTextureType;
+static int s_LastTextureId;
+static bool s_FirstFrameDisplayed;
+static uint64_t s_LastPaintFinishedTime;
+static uint64_t s_DecodeSubmitTime;
+static unsigned int s_FrameCount;
+
+static uint64_t GetMillis() {
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return (uint64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
+}
+
+// Contadores do gráfico de desempenho, zerados a cada segundo.
+// Os de recepção são da thread de vídeo; os de exibição, da thread principal (por isso atômicos).
+static uint64_t s_StatStart;
+static int s_LastFrameNumber;
+static uint32_t s_StatRecv, s_StatLost, s_StatBytes, s_StatHostSum, s_StatHostCount;
+static uint32_t s_StatShown, s_StatDecodeSum, s_StatDecodeCount;
+static uint32_t s_StatPaintSum; // tempo de desenho (SwapBuffers) dos quadros mostrados
+static uint64_t s_PaintStart;
+static uint32_t s_KeyFrames;   // quantas vezes o vídeo veio refeito por inteiro (quadro-chave)
+static uint64_t s_KeyFrameAt;  // quando foi a última
+static uint32_t s_LostTotal;   // quadros perdidos desde o começo
+static uint32_t s_Refused;     // quadros que o reprodutor da TV não aceitou de primeira
+static int s_RefusedCode;      // último erro que sobrou depois de esperar
+static int s_FastDecoder;      // 1 = a TV aceitou o decodificador em baixo atraso
+static int s_DirectScreen;     // sondagem: 1 = a TV tem o recurso de tela direta
+static std::string s_TvPlayer; // "" = desligado, "on" = em uso, senão o passo que falhou
+
+// Horário de envio de cada quadro, na ordem (o vídeo não tem quadros B: sai na ordem em que entra).
+// Há TVs (Q80A) que devolvem o identificador de um quadro antigo, então não dá para medir por ele.
+// Escreve a thread de vídeo, lê a principal.
+#define SENT_SLOTS 64
+static uint32_t s_SentAt[SENT_SLOTS];
+static uint32_t s_SentCount, s_ReadyCount;
+
+static void ResetStats() {
+    s_SentCount = s_ReadyCount = 0;
+    s_KeyFrames = 0;
+    s_LostTotal = s_Refused = 0;
+    s_RefusedCode = 0;
+    s_KeyFrameAt = GetMillis();
+    s_StatStart = GetMillis();
+    s_LastFrameNumber = 0;
+    s_StatRecv = s_StatLost = s_StatBytes = s_StatHostSum = s_StatHostCount = 0;
+    s_StatShown = s_StatDecodeSum = s_StatDecodeCount = s_StatPaintSum = 0;
+}
+
+// Pede à TV o decodificador em baixo atraso (tem de ser antes do Initialize)
+static bool UseFastDecoder(PP_Resource decoder) {
+    const PPB_VideoDecoder_Samsung* api = static_cast<const PPB_VideoDecoder_Samsung*>(
+        pp::Module::Get()->GetBrowserInterface(PPB_VIDEODECODER_SAMSUNG_INTERFACE_1_0));
+    return api && api->SetLatencyMode(decoder, PP_VIDEOLATENCYMODE_LOW) == PP_OK;
+}
+
+// Sondagem da tela direta (entregar o quadro pronto à tela, sem desenhar): não mexe na imagem
+static int ProbeDirectScreen(PP_Instance instance) {
+    pp::Module* module = pp::Module::Get();
+    const PPB_Compositor_0_1* api = static_cast<const PPB_Compositor_0_1*>(
+        module->GetBrowserInterface(PPB_COMPOSITOR_INTERFACE_0_1));
+    if (!api) return 0;
+    PP_Resource compositor = api->Create(instance);
+    if (!compositor) return 0;
+    PP_Resource layer = api->AddLayer(compositor);
+    if (layer) module->core()->ReleaseResource(layer);
+    module->core()->ReleaseResource(compositor);
+    return layer ? 1 : 0;
+}
+
+static void CountFrame(PDECODE_UNIT unit) {
+    if (s_LastFrameNumber > 0 && unit->frameNumber > s_LastFrameNumber + 1) {
+        s_StatLost += unit->frameNumber - s_LastFrameNumber - 1;
+        s_LostTotal += unit->frameNumber - s_LastFrameNumber - 1;
+    }
+    s_LastFrameNumber = unit->frameNumber;
+    if (unit->frameType == FRAME_TYPE_IDR) {
+        s_KeyFrames++;
+        s_KeyFrameAt = GetMillis();
+    }
+    s_StatRecv++;
+    s_StatBytes += unit->fullLength;
+    if (unit->frameHostProcessingLatency != 0) {
+        s_StatHostSum += unit->frameHostProcessingLatency;
+        s_StatHostCount++;
+    }
+
+    uint64_t elapsed = GetMillis() - s_StatStart;
+    if (elapsed < 1000) {
+        return;
+    }
+
+    uint32_t shown = __sync_lock_test_and_set(&s_StatShown, 0);
+    uint32_t decodeSum = __sync_lock_test_and_set(&s_StatDecodeSum, 0);
+    uint32_t decodeCount = __sync_lock_test_and_set(&s_StatDecodeCount, 0);
+    uint32_t paintSum = __sync_lock_test_and_set(&s_StatPaintSum, 0);
+    uint32_t rtt = 0, variance = 0;
+    bool hasRtt = LiGetEstimatedRttInfo(&rtt, &variance);
+
+    std::ostringstream ss;
+    ss << "stats: {\"fps\":" << (shown * 1000.0 / elapsed)
+       << ",\"rfps\":" << (s_StatRecv * 1000.0 / elapsed)
+       << ",\"dfps\":" << (decodeCount * 1000.0 / elapsed)
+       << ",\"recv\":" << s_StatRecv
+       << ",\"lost\":" << s_StatLost
+       << ",\"mbps\":" << (s_StatBytes * 8.0 / 1000.0 / elapsed)
+       << ",\"rtt\":" << (hasRtt ? (int)rtt : -1)
+       << ",\"dec\":" << (decodeCount ? (double)decodeSum / decodeCount : 0.0)
+       << ",\"draw\":" << (shown ? (double)paintSum / shown : 0.0)
+       << ",\"fast\":" << s_FastDecoder
+       << ",\"screen\":" << s_DirectScreen
+       << ",\"keys\":" << s_KeyFrames
+       << ",\"keyage\":" << (int)((GetMillis() - s_KeyFrameAt) / 1000)
+       << ",\"lostall\":" << s_LostTotal
+       << ",\"refused\":" << s_Refused
+       << ",\"refcode\":" << s_RefusedCode
+       << ",\"tv\":\"" << s_TvPlayer << "\""
+       << ",\"host\":" << (s_StatHostCount ? s_StatHostSum / 10.0 / s_StatHostCount : 0.0)
+       ;
+    AudioStatsAppend(ss);
+    ss << "}";
+    g_Instance->PostMessage(pp::Var(ss.str()));
+
+    s_StatStart += elapsed;
+    s_StatRecv = s_StatLost = s_StatBytes = s_StatHostSum = s_StatHostCount = 0;
+}
+
+#define assertNoGLError() assert(!glGetError())
+
+static const char k_VertexShader[] =
+    "varying vec2 v_texCoord;            \n"
+    "attribute vec4 a_position;          \n"
+    "attribute vec2 a_texCoord;          \n"
+    "uniform vec2 v_scale;               \n"
+    "void main()                         \n"
+    "{                                   \n"
+    "    v_texCoord = v_scale * a_texCoord; \n"
+    "    gl_Position = a_position;       \n"
+    "}";
+
+static const char k_FragmentShader2D[] =
+    "precision lowp float;            \n"
+    "varying vec2 v_texCoord;            \n"
+    "uniform sampler2D s_texture;        \n"
+    "void main()                         \n"
+    "{"
+    "    gl_FragColor = texture2D(s_texture, v_texCoord); \n"
+    "}";
+    
+static const char k_FragmentShaderRectangle[] =
+    "#extension GL_ARB_texture_rectangle : require\n"
+    "precision lowp float;            \n"
+    "varying vec2 v_texCoord;            \n"
+    "uniform sampler2DRect s_texture;    \n"
+    "void main()                         \n"
+    "{"
+    "    gl_FragColor = texture2DRect(s_texture, v_texCoord).rgba; \n"
+    "}";
+    
+static const char k_FragmentShaderExternal[] =
+      "#extension GL_OES_EGL_image_external : require\n"
+      "precision lowp float;            \n"
+      "varying vec2 v_texCoord;            \n"
+      "uniform samplerExternalOES s_texture; \n"
+      "void main()                         \n"
+      "{"
+      "    gl_FragColor = texture2D(s_texture, v_texCoord); \n"
+      "}";
+
+void MoonlightInstance::DidChangeFocus(bool got_focus) {
+    // Request an IDR frame to dump the frame queue that may have
+    // built up from the GL pipeline being stalled.
+    if (got_focus) {
+        LiRequestIdrFrame();
+    }
+}
+
+void MoonlightInstance::DidChangeView(const pp::View& view) {
+    m_PluginRect = view.GetRect();
+}
+
+bool MoonlightInstance::InitializeRenderingSurface(int width, int height) {
+    if (!glInitializePPAPI(pp::Module::Get()->get_browser_interface())) {
+        return false;
+    }
+    
+    int32_t contextAttributes[] = {
+        PP_GRAPHICS3DATTRIB_ALPHA_SIZE,     0,
+        PP_GRAPHICS3DATTRIB_BLUE_SIZE,      8,
+        PP_GRAPHICS3DATTRIB_GREEN_SIZE,     8,
+        PP_GRAPHICS3DATTRIB_RED_SIZE,       8,
+        PP_GRAPHICS3DATTRIB_DEPTH_SIZE,     0,
+        PP_GRAPHICS3DATTRIB_STENCIL_SIZE,   0,
+        PP_GRAPHICS3DATTRIB_SAMPLES,        0,
+        PP_GRAPHICS3DATTRIB_SAMPLE_BUFFERS, 0,
+        PP_GRAPHICS3DATTRIB_WIDTH,          width,
+        PP_GRAPHICS3DATTRIB_HEIGHT,         height,
+        PP_GRAPHICS3DATTRIB_NONE
+    };
+    g_Instance->m_Graphics3D = pp::Graphics3D(this, contextAttributes);
+    if (g_Instance->m_Graphics3D.is_null()) {
+        ClDisplayMessage("Unable to create OpenGL context");
+        return false;
+    }
+    
+    int32_t swapBehaviorAttribute[] = {
+        PP_GRAPHICS3DATTRIB_SWAP_BEHAVIOR, PP_GRAPHICS3DATTRIB_BUFFER_DESTROYED,
+        PP_GRAPHICS3DATTRIB_NONE
+    };
+    g_Instance->m_Graphics3D.SetAttribs(swapBehaviorAttribute);
+    
+    if (!BindGraphics(m_Graphics3D)) {
+      ClDisplayMessage("Unable to bind OpenGL context");
+      m_Graphics3D = pp::Graphics3D();
+      glSetCurrentContextPPAPI(0);
+      return false;
+    }
+    
+    glSetCurrentContextPPAPI(m_Graphics3D.pp_resource());
+    
+    glDisable(GL_DITHER);
+    
+    glViewport(0, 0, width, height);
+    
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    
+    assertNoGLError();
+    
+    static const float k_Vertices[] = {
+        -1, -1, -1, 1, 1, -1, 1, 1,  // Position coordinates.
+        0,  1,  0,  0, 1, 1,  1, 0,  // Texture coordinates.
+    };
+
+    GLuint buffer;
+    glGenBuffers(1, &buffer);
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+
+    glBufferData(GL_ARRAY_BUFFER,
+                 sizeof(k_Vertices),
+                 k_Vertices,
+                 GL_STATIC_DRAW);
+    assertNoGLError();
+    
+    g_Instance->m_Graphics3D.SwapBuffers(pp::BlockUntilComplete());
+    return true;
+}
+
+void MoonlightInstance::RebindGraphics(int32_t unused) {
+    BindGraphics(m_Graphics3D);
+}
+
+int MoonlightInstance::VidDecSetup(int videoFormat, int width, int height, int redrawRate, void* context, int drFlags) {
+    s_DecodeBufferLength = INITIAL_DECODE_BUFFER_LEN;
+    s_DecodeBuffer = (unsigned char *)malloc(s_DecodeBufferLength);
+    s_LastTextureType = 0;
+    s_LastTextureId = 0;
+    s_FirstFrameDisplayed = false;
+    s_DecodeSubmitTime = 0;
+    s_FrameCount = 0;
+    ResetStats();
+    g_Instance->m_WaitingCount = 0;
+    g_Instance->m_IsPainting = false;
+    
+    int32_t err;
+    s_FastDecoder = 0;
+    s_TvPlayer = "";
+    s_DirectScreen = ProbeDirectScreen(g_Instance->pp_instance());
+    g_Instance->m_VideoDecoder = NULL;
+
+    if (g_Instance->m_UseTvPlayer) {
+        std::string step;
+        if (tvplayer::Start(pp::InstanceHandle(g_Instance), width, height, redrawRate, g_Instance->m_PluginRect.width(), g_Instance->m_PluginRect.height(), &step)) {
+            s_TvPlayer = "on";
+            return 0;
+        }
+        s_TvPlayer = step;
+        g_Instance->PostMessage(pp::Var("padDebug: VIDDEC: reprodutor da TV falhou: " + step));
+        // o reprodutor pode ter tomado a tela: devolve ao desenho antigo
+        pp::Module::Get()->core()->CallOnMainThread(0,
+            g_Instance->m_CallbackFactory.NewCallback(&MoonlightInstance::RebindGraphics));
+    }
+    g_Instance->m_VideoDecoder = new pp::VideoDecoder(g_Instance);
+
+    if (!(drFlags & DR_FLAG_FORCE_SW_DECODE)) {
+        if (g_Instance->m_FastDecoder) {
+            s_FastDecoder = UseFastDecoder(g_Instance->m_VideoDecoder->pp_resource()) ? 1 : 0;
+        }
+        // Try to initialize hardware decoding only
+        err = g_Instance->m_VideoDecoder->Initialize(
+           g_Instance->m_Graphics3D,
+           PP_VIDEOPROFILE_H264HIGH,
+           PP_HARDWAREACCELERATION_ONLY,
+           0,
+           pp::BlockUntilComplete());
+    }
+    else {
+        err = PP_ERROR_NOTSUPPORTED;
+    }
+
+    if (err != PP_OK && s_FastDecoder) {
+        // a TV não abriu em baixo atraso: volta ao modo normal
+        s_FastDecoder = 0;
+        delete g_Instance->m_VideoDecoder;
+        g_Instance->m_VideoDecoder = new pp::VideoDecoder(g_Instance);
+        err = g_Instance->m_VideoDecoder->Initialize(
+           g_Instance->m_Graphics3D,
+           PP_VIDEOPROFILE_H264HIGH,
+           PP_HARDWAREACCELERATION_ONLY,
+           0,
+           pp::BlockUntilComplete());
+    }
+
+    if (err == PP_OK) {
+        g_Instance->PostMessage(pp::Var("padDebug: VIDDEC: HW decode OK (H264High)"));
+    }
+    else if (err == PP_ERROR_NOTSUPPORTED) {
+        // Fallback to software decoding
+        err = g_Instance->m_VideoDecoder->Initialize(
+           g_Instance->m_Graphics3D,
+           PP_VIDEOPROFILE_H264HIGH,
+           PP_HARDWAREACCELERATION_NONE,
+           0,
+           pp::BlockUntilComplete());
+
+        if (err == PP_ERROR_NOTSUPPORTED) {
+            // No decoders available at all. We can't continue.
+            ClDisplayMessage("No hardware or software H.264 decoders available!");
+            g_Instance->StopConnection();
+            return -1;
+        }
+        else if (!(drFlags & DR_FLAG_FORCE_SW_DECODE)) {
+            // Tell the user we had to fall back
+            ClDisplayTransientMessage("Hardware decoding is unavailable. Falling back to CPU decoding");
+            g_Instance->PostMessage(pp::Var("padDebug: VIDDEC: HW unavailable, using SW decode (H264High)"));
+        }
+        else {
+            g_Instance->PostMessage(pp::Var("padDebug: VIDDEC: SW decode forced (H264High)"));
+        }
+    }
+    else {
+        std::string errMsg = "padDebug: VIDDEC: HW decode init failed err=" + std::to_string(err);
+        g_Instance->PostMessage(pp::Var(errMsg));
+        g_Instance->StopConnection();
+        return -1;
+    }
+    
+    pp::Module::Get()->core()->CallOnMainThread(0,
+        g_Instance->m_CallbackFactory.NewCallback(&MoonlightInstance::DispatchGetPicture));
+    
+    return 0;
+}
+
+void MoonlightInstance::DispatchGetPicture(uint32_t unused) {
+    // Queue the initial GetPicture callback on the main thread
+    g_Instance->m_VideoDecoder->GetPicture(
+        g_Instance->m_CallbackFactory.NewCallbackWithOutput(&MoonlightInstance::PictureReady));
+}
+
+void MoonlightInstance::VidDecCleanup(void) {
+    free(s_DecodeBuffer);
+    
+    tvplayer::Stop();
+    
+    // Delete the decoder
+    delete g_Instance->m_VideoDecoder;
+    
+    // Delete shader programs
+    if (g_Instance->m_Texture2DShader.program) {
+        glDeleteProgram(g_Instance->m_Texture2DShader.program);
+        g_Instance->m_Texture2DShader.program = 0;
+    }
+    if (g_Instance->m_RectangleArbShader.program) {
+        glDeleteProgram(g_Instance->m_RectangleArbShader.program);
+        g_Instance->m_RectangleArbShader.program = 0;
+    }
+    if (g_Instance->m_ExternalOesShader.program) {
+        glDeleteProgram(g_Instance->m_ExternalOesShader.program);
+        g_Instance->m_ExternalOesShader.program = 0;
+    }
+    
+    // Unbind graphics device by binding a default constructed object
+    glSetCurrentContextPPAPI(0);
+    g_Instance->m_Graphics3D = pp::Graphics3D();
+    g_Instance->BindGraphics(g_Instance->m_Graphics3D);
+}
+
+static void WriteSpsNalu(PLENTRY nalu, unsigned char* outBuffer, unsigned int* offset) {
+    int start_len = nalu->data[2] == 0x01 ? 3 : 4;
+    
+    // Fast path: if SPS has enough bytes, patch level_idc in-place and avoid h264bitstream heap allocation
+    // SPS byte structure: [start code 3/4B] [nal_unit_type 1B] [profile_idc 1B] [constraint_flags 1B] [level_idc 1B]
+    if (nalu->length >= start_len + 4) {
+        unsigned char* spsBody = (unsigned char*)&nalu->data[start_len];
+        if (spsBody[3] > 42) {
+            spsBody[3] = 42; // Spoof level_idc to 4.2 in-place
+        }
+    }
+
+    h264_stream_t* stream = h264_new();
+    
+    // Read the old NALU
+    read_nal_unit(stream,
+                  (unsigned char *)&nalu->data[start_len],
+                  nalu->length - start_len);
+    
+    // Fixup the SPS to what OS X needs to use hardware acceleration
+    stream->sps->num_ref_frames = 1;
+    stream->sps->vui.max_dec_frame_buffering = 1;
+    
+    // Tizen HW decode hack: spoof SPS level_idc to 42 (Level 4.2)
+    // Allows high-resolution streams (1440p/4K) to bypass the Tizen PPAPI Level check
+    if (stream->sps->level_idc > 42) {
+        stream->sps->level_idc = 42;
+    }
+    
+    // Copy the NALU prefix over from the original SPS
+    memcpy(&outBuffer[*offset], nalu->data, start_len);
+    *offset += start_len;
+    
+    // Copy the modified NALU data
+    *offset += write_nal_unit(stream, &outBuffer[*offset], nalu->length + 32 - start_len);
+    
+    h264_free(stream);
+}
+
+int MoonlightInstance::VidDecSubmitDecodeUnit(PDECODE_UNIT decodeUnit) {
+    PLENTRY entry;
+    unsigned int offset;
+    unsigned int totalLength;
+
+    CountFrame(decodeUnit);
+
+    totalLength = decodeUnit->fullLength;
+    if (decodeUnit->frameType == FRAME_TYPE_IDR) {
+        // Add some extra space for the SPS fixup
+        totalLength += 32;
+    }
+    
+    // Resize the decode buffer if needed
+    if (totalLength > s_DecodeBufferLength) {
+        free(s_DecodeBuffer);
+        s_DecodeBufferLength = totalLength;
+        s_DecodeBuffer = (unsigned char *)malloc(s_DecodeBufferLength);
+    }
+    
+    entry = decodeUnit->bufferList;
+    offset = 0;
+    while (entry != NULL) {
+        if (entry->bufferType == BUFFER_TYPE_SPS) {
+            // Write the SPS with required fixups and update offset
+            WriteSpsNalu(entry, s_DecodeBuffer, &offset);
+        }
+        else {
+            memcpy(&s_DecodeBuffer[offset], entry->data, entry->length);
+            offset += entry->length;
+        }
+        
+        entry = entry->next;
+    }
+    
+    if (tvplayer::Active()) {
+        int32_t code = tvplayer::Submit(s_DecodeBuffer, offset, decodeUnit->frameType == FRAME_TYPE_IDR, &s_Refused);
+        if (code != 0) {
+            s_RefusedCode = code;
+        }
+        if (code == 0) {
+            __sync_fetch_and_add(&s_StatShown, 1);
+            if (!s_FirstFrameDisplayed) {
+                g_Instance->PostMessage(pp::Var("displayVideo"));
+                s_FirstFrameDisplayed = true;
+            }
+            return DR_OK;
+        }
+        // no Super jogo, quadro recusado é só pulado
+        return TizenCastPermissiveVideo ? DR_OK : DR_NEED_IDR;
+    }
+    
+    // Start the decoding
+    s_DecodeSubmitTime = GetMillis();
+    s_SentAt[s_SentCount % SENT_SLOTS] = (uint32_t)s_DecodeSubmitTime;
+    __sync_fetch_and_add(&s_SentCount, 1); // antes do Decode: a imagem pode voltar antes de ele retornar
+    g_Instance->m_VideoDecoder->Decode((uint32_t)s_DecodeSubmitTime, offset, s_DecodeBuffer, pp::BlockUntilComplete());
+    
+    return DR_OK;
+}
+
+void MoonlightInstance::CreateShader(GLuint program, GLenum type,
+                                     const char* source, int size) {
+    GLuint shader = glCreateShader(type);
+    glShaderSource(shader, 1, &source, &size);
+    glCompileShader(shader);
+    glAttachShader(program, shader);
+    glDeleteShader(shader);
+}
+
+Shader MoonlightInstance::CreateProgram(const char* vertexShader, const char* fragmentShader) {
+    Shader shader;
+    
+    shader.program = glCreateProgram();
+    CreateShader(shader.program, GL_VERTEX_SHADER, vertexShader, strlen(vertexShader));
+    CreateShader(shader.program, GL_FRAGMENT_SHADER, fragmentShader, strlen(fragmentShader));
+    glLinkProgram(shader.program);
+    glUseProgram(shader.program);
+    
+    glUniform1i(glGetUniformLocation(shader.program, "s_texture"), 0);
+    assertNoGLError();
+    
+    shader.texcoord_scale_location = glGetUniformLocation(shader.program, "v_scale");
+    
+    GLint pos_location = glGetAttribLocation(shader.program, "a_position");
+    GLint tc_location = glGetAttribLocation(shader.program, "a_texCoord");
+    assertNoGLError();
+    
+    glEnableVertexAttribArray( pos_location);
+    glVertexAttribPointer(pos_location, 2, GL_FLOAT, GL_FALSE, 0, 0);
+    glEnableVertexAttribArray(tc_location);
+    glVertexAttribPointer(tc_location, 2, GL_FLOAT, GL_FALSE, 0, static_cast<float*>(0) + 8);
+    
+    glUseProgram(0);
+    assertNoGLError();
+    return shader;
+}
+
+void MoonlightInstance::PaintPicture(void) {
+    m_IsPainting = true;
+    
+    // Take the oldest waiting picture into our ownership
+    m_CurrentPicture = m_Waiting[0];
+    m_WaitingCount = 0;
+    
+    // Recycle bogus pictures immediately
+    if (m_CurrentPicture.texture_target == 0) {
+        m_VideoDecoder->RecyclePicture(m_CurrentPicture);
+        m_IsPainting = false;
+        return;
+    }
+    
+    // Omit glClear on full-screen opaque video quads to conserve Mali tile bandwidth
+    // glClear(GL_COLOR_BUFFER_BIT);
+    
+    int originalTextureTarget = s_LastTextureType;
+    
+    // Only make these state changes if we've changed from the last texture type
+    if (m_CurrentPicture.texture_target != s_LastTextureType) {
+        if (m_CurrentPicture.texture_target == GL_TEXTURE_2D) {
+            if (!g_Instance->m_Texture2DShader.program) {
+                g_Instance->m_Texture2DShader = CreateProgram(k_VertexShader, k_FragmentShader2D);
+            }
+            glUseProgram(g_Instance->m_Texture2DShader.program);
+            glUniform2f(g_Instance->m_Texture2DShader.texcoord_scale_location, 1.0, 1.0);
+        }
+        else if (m_CurrentPicture.texture_target == GL_TEXTURE_RECTANGLE_ARB) {
+            if (!g_Instance->m_RectangleArbShader.program) {
+                g_Instance->m_RectangleArbShader = CreateProgram(k_VertexShader, k_FragmentShaderRectangle);
+            }
+            glUseProgram(g_Instance->m_RectangleArbShader.program);
+            glUniform2f(g_Instance->m_RectangleArbShader.texcoord_scale_location,
+                        m_CurrentPicture.texture_size.width, m_CurrentPicture.texture_size.height);
+        }
+        else if (m_CurrentPicture.texture_target == GL_TEXTURE_EXTERNAL_OES) {
+            if (!g_Instance->m_ExternalOesShader.program) {
+                g_Instance->m_ExternalOesShader = CreateProgram(k_VertexShader, k_FragmentShaderExternal);
+            }
+            glUseProgram(g_Instance->m_ExternalOesShader.program);
+            glUniform2f(g_Instance->m_ExternalOesShader.texcoord_scale_location, 1.0, 1.0);
+        }
+
+        glActiveTexture(GL_TEXTURE0);
+
+        s_LastTextureType = m_CurrentPicture.texture_target;
+    }
+    
+    // Only rebind our texture if we've changed since last time
+    if (m_CurrentPicture.texture_id != s_LastTextureId || m_CurrentPicture.texture_target != originalTextureTarget) {
+        glBindTexture(m_CurrentPicture.texture_target, m_CurrentPicture.texture_id);
+        s_LastTextureId = m_CurrentPicture.texture_id;
+    }
+    
+    // Draw the image
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    
+    // Swap buffers
+    s_PaintStart = GetMillis();
+    m_Graphics3D.SwapBuffers(
+        m_CallbackFactory.NewCallback(&MoonlightInstance::PaintFinished));
+}
+
+void MoonlightInstance::PaintFinished(int32_t result) {
+    m_IsPainting = false;
+    __sync_fetch_and_add(&s_StatShown, 1);
+    __sync_fetch_and_add(&s_StatPaintSum, (uint32_t)(GetMillis() - s_PaintStart));
+
+    if (!s_FirstFrameDisplayed) {
+        // Tell the JS code to display the video stream now
+        pp::Var response("displayVideo");
+        g_Instance->PostMessage(response);
+        s_FirstFrameDisplayed = true;
+    }
+    
+    ProfilerPrintDeltaFromNow("Paint -> Paint", s_LastPaintFinishedTime);
+    s_LastPaintFinishedTime = ProfilerGetMillis();
+    
+    // Recycle the picture now that it's been painted
+    uint64_t millis = ProfilerGetMillis();
+    m_VideoDecoder->RecyclePicture(m_CurrentPicture);
+    ProfilerPrintDeltaFromNow("RecyclePicture (PaintFinished)", millis);
+    
+    // Keep painting if we still have frames
+    if (m_WaitingCount > 0) {
+        PaintPicture();
+    }
+}
+
+void MoonlightInstance::PictureReady(int32_t result, PP_VideoPicture picture) {
+    if (result == PP_ERROR_ABORTED) {
+        return;
+    }
+    
+    uint32_t sent = __sync_fetch_and_add(&s_SentCount, 0);
+    if (sent - s_ReadyCount > SENT_SLOTS) {
+        s_ReadyCount = sent - 1; // a TV engoliu quadros: recomeça a contagem pelo último
+    }
+    if (s_ReadyCount != sent) {
+        __sync_fetch_and_add(&s_StatDecodeSum, (uint32_t)GetMillis() - s_SentAt[s_ReadyCount % SENT_SLOTS]);
+        __sync_fetch_and_add(&s_StatDecodeCount, 1);
+        s_ReadyCount++;
+    }
+
+    s_FrameCount++;
+    if (s_FrameCount % 60 == 0 && s_DecodeSubmitTime > 0) {
+        uint64_t delta = GetMillis() - s_DecodeSubmitTime;
+        std::ostringstream ss;
+        ss << "VIDDEC: frame=" << s_FrameCount
+           << " decode_to_ready=" << delta << "ms";
+        g_Instance->PostMessage(pp::Var("padDebug: " + ss.str()));
+    }
+
+    // Só um quadro espera a vez de ser desenhado: se chegar outro, o antigo é descartado
+    if (m_WaitingCount > 0) {
+        ProfilerPrintWarning("Decoder is outpacing renderer!");
+        m_VideoDecoder->RecyclePicture(m_Waiting[0]);
+    }
+    m_Waiting[0] = picture;
+    m_WaitingCount = 1;
+    
+    // Queue another call to get another picture
+    g_Instance->m_VideoDecoder->GetPicture(
+        g_Instance->m_CallbackFactory.NewCallbackWithOutput(&MoonlightInstance::PictureReady));
+    
+    // Start painting if we aren't now
+    if (!m_IsPainting) {
+        PaintPicture();
+    }
+}
+
+DECODER_RENDERER_CALLBACKS MoonlightInstance::s_DrCallbacks = {
+    .setup = MoonlightInstance::VidDecSetup,
+    .cleanup = MoonlightInstance::VidDecCleanup,
+    .submitDecodeUnit = MoonlightInstance::VidDecSubmitDecodeUnit,
+    .capabilities = CAPABILITY_SLICES_PER_FRAME(4)
+};
