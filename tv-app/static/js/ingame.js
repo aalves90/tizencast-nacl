@@ -2,6 +2,7 @@
 // Durante o jogo: o controle da TV vira mouse e teclado, e o botão Voltar abre o menu.
 var TcGame = (function () {
   var KEY = { left: 37, up: 38, right: 39, down: 40, ok: 13, back: 10009, imeDone: 65376, imeCancel: 65385,
+    playPause: 10252, play: 415, pause: 19,
     red: 403, green: 404, yellow: 405, blue: 406, chUp: 427, chDown: 428 };
   var HOLD_MS = 3000; // segurar o OK por este tempo vira clique direito
   var PAD_SPEEDS = [0.5, 0.75, 1, 1.5, 2];
@@ -13,7 +14,7 @@ var TcGame = (function () {
   var qualityChanged = false, reconnectApp = null, lastApp = null, statsOn = false;
   var arrowsType = false, typed = {}, padKeys = false, padTimer = null, startedAt = 0, retry = null;
   var pcHost = null, items = null;
-  var autoKeyboard = true, clicks = 0;
+  var autoKeyboard = true, clicks = 0, pausedAt = null;
 
   function send(method, params) { sendMessage(method, params || []); }
   function click(button) { send('mouseButton', [button, true]); send('mouseButton', [button, false]); }
@@ -43,6 +44,14 @@ var TcGame = (function () {
     return Math.round(1 + (SPEEDS[speed] - 1) * r * r);
   }
   function stopMoving() { held = {}; if (moveTimer) { clearInterval(moveTimer); moveTimer = null; } }
+
+  /* ---------- Pausa: vídeo recebe a tecla de mídia; jogo recebe Esc, que abre o menu dele ---------- */
+  function pause() {
+    var now = Date.now();
+    if (pausedAt !== null && now - pausedAt < 500) return; // tecla segurada ou dois eventos do mesmo toque
+    pausedAt = now;
+    TizenCast.mediaActive(pcHost, function (media, done) { if (isInGame && !done) tapKey(media ? 179 : 27); });
+  }
 
   /* ---------- OK: toque clica, segurar é clique direito, com seta arrasta ---------- */
   function cancelOk() {
@@ -203,18 +212,28 @@ var TcGame = (function () {
   var MONITORS = { label: function () { return tr('Mostrar monitor...'); }, run: openMonitors };
   // Opções de teste do vídeo. De propósito não são guardadas: se travar, fechar o app volta ao normal
   var fastDecoder = false, tvPlayer = false;
-  function testRow(on, off, get, flip) {
-    return { label: function () { return tr(get() ? on : off) + (qualityChanged ? ' ' + tr('(aplica ao voltar)') : ''); },
-      run: function () { flip(); qualityChanged = true; } };
+  var caps = { fast: true, player: true }; // o que esta TV tem; o motor avisa ao carregar
+  function testRow(on, off, get, flip, cap, none, forced, why) {
+    function missing() { return !!cap && !caps[cap]; }
+    function held() { return !missing() && !!forced && forced(); }
+    return { off: function () { return missing() || held(); },
+      label: function () { return missing() ? tr(none) : held() ? tr(why) : tr(get() ? on : off) + (qualityChanged ? ' ' + tr('(aplica ao voltar)') : ''); },
+      run: function () { if (missing() || held()) return; flip(); qualityChanged = true; } };
+  }
+  function capabilities(json) {
+    try { var c = JSON.parse(json); caps.fast = c.fast !== false; caps.player = c.player !== false; } catch (e) {}
   }
   var VIDEO_ROWS = ['preset', 'res', 'fps', 'mbps'].map(qualityRow).concat(
     MONITORS,
     testRow('Super jogo (ignora falhas): ligado', 'Super jogo (ignora falhas): desligado',
       function () { return TcQuality.isSuper(); }, function () { TcQuality.setSuper(!TcQuality.isSuper()); }),
     testRow('Decodificador rápido (teste): ligado', 'Decodificador rápido (teste): desligado',
-      function () { return fastDecoder; }, function () { fastDecoder = !fastDecoder; }),
+      function () { return fastDecoder; }, function () { fastDecoder = !fastDecoder; },
+      'fast', 'Decodificador rápido (teste): não compatível com esta TV'),
     testRow('Reprodutor da TV (teste): ligado', 'Reprodutor da TV (teste): desligado',
-      function () { return tvPlayer; }, function () { tvPlayer = !tvPlayer; }),
+      function () { return tvPlayer; }, function () { tvPlayer = !tvPlayer; },
+      'player', 'Reprodutor da TV (teste): não compatível com esta TV',
+      function () { return TcQuality.isSuper(); }, 'Reprodutor da TV: ligado pelo Super jogo'),
     { label: function () { return tr(statsOn ? 'Gráfico de desempenho: ligado' : 'Gráfico de desempenho: desligado'); }, run: toggleStats }
   );
   var VIDEO = { label: function () { return tr(qualityChanged ? 'Vídeo: {0} (aplica ao voltar)...' : 'Vídeo: {0}...', tr(TcQuality.name())); }, run: openVideo };
@@ -242,11 +261,16 @@ var TcGame = (function () {
     { label: function () { return tr('Sair do jogo'); }, run: function () { qualityChanged = false; closeMenu(); send('stopRequest'); } }
   ];
 
+  // anda pelas linhas pulando as que esta TV não tem
+  function move(dir) {
+    do { selected = (selected + items.length + dir) % items.length; } while (items[selected].off && items[selected].off());
+  }
   function draw() {
     var box = $('#tcMenuItems').empty();
     items.forEach(function (item, i) {
       $('<div class="tc-item"></div>').text(item.label()).toggleClass('tc-sel', i === selected)
-        .on('click', function () { selected = i; item.run(); if (menuOpen) draw(); }).appendTo(box);
+        .toggleClass('tc-off', !!(item.off && item.off()))
+        .on('click', function () { if (item.off && item.off()) return; selected = i; item.run(); if (menuOpen) draw(); }).appendTo(box);
     });
   }
   function openMenu() {
@@ -311,9 +335,14 @@ var TcGame = (function () {
       else closeMenu();
       return true;
     }
+    if (k === KEY.playPause || k === KEY.play || k === KEY.pause) {
+      e.preventDefault();
+      if (!menuOpen) pause();
+      return true;
+    }
     if (menuOpen) {
-      if (k === KEY.up) selected = (selected + items.length - 1) % items.length;
-      else if (k === KEY.down) selected = (selected + 1) % items.length;
+      if (k === KEY.up) move(-1);
+      else if (k === KEY.down) move(1);
       else if (k === KEY.ok) items[selected].run();
       else if ((k === KEY.left || k === KEY.right) && items[selected].adjust) items[selected].adjust(k === KEY.left ? -1 : 1);
       else return false;
@@ -410,7 +439,7 @@ var TcGame = (function () {
   // O Super jogo também usa o reprodutor da TV (se a TV não tiver, o vídeo segue no modo normal)
   function videoOptions() {
     var superGame = TcQuality.isSuper();
-    return [fastDecoder ? '1' : '0', tvPlayer || superGame ? '1' : '0', superGame ? '1' : '0'];
+    return [fastDecoder && caps.fast ? '1' : '0', (tvPlayer || superGame) && caps.player ? '1' : '0', superGame ? '1' : '0'];
   }
-  return { videoOptions: videoOptions, keydown: keydown, stats: stats, streamStarting: streamStarting, streamEnded: streamEnded, reset: reset };
+  return { capabilities: capabilities, videoOptions: videoOptions, keydown: keydown, stats: stats, streamStarting: streamStarting, streamEnded: streamEnded, reset: reset };
 })();

@@ -80,3 +80,22 @@ test('stop nao reabre; queda inesperada reabre', async () => {
   assert.strictEqual(f.log.filter((x) => x[0] === 'spawn').length, 2);
   assert.strictEqual(f.engine.state(), 'stopped');
 });
+
+test('painel do motor só abre no próprio computador', () => {
+  assert.match(confText('C:\\x', 47989, ''), /^origin_web_ui_allowed = pc$/m);
+});
+
+test('trocar de monitor enquanto o motor inicia usa o monitor novo', async () => {
+  let release;
+  const first = new Promise((r) => { release = r; });
+  let runs = 0;
+  const f = fake(false, { run: async () => { if (++runs === 1) await first; } });
+  f.engine.start('{a}');
+  await new Promise((r) => setTimeout(r, 20));
+  const done = f.engine.restart('{b}');
+  release();
+  await done;
+  assert.strictEqual(spawns(f), 1);
+  assert.match(fs.readFileSync(path.join(f.dir, 'sunshine.conf'), 'utf8'), /output_name = \{b\}/);
+});
+

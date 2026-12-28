@@ -8,6 +8,8 @@
 #include "ppapi/cpp/instance_handle.h"
 
 namespace tvplayer {
+// false nas TVs sem o reprodutor de baixo atraso
+bool Supported();
 // Só chamar de uma thread que não seja a principal (as chamadas esperam a resposta da TV).
 // Em caso de falha devolve false e diz em "error" o passo que não passou.
 bool Start(const pp::InstanceHandle& instance, int width, int height, int fps, int viewWidth, int viewHeight, std::string* error);

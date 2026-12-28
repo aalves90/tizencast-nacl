@@ -1,7 +1,7 @@
 {
   "name": "tizencast",
   "productName": "TizenCast",
-  "version": "2.1.1",
+  "version": "2.1.5",
   "description": "Espelha a tela do PC na TV Samsung Tizen e permite controlar o PC pelo controle remoto. Somente para TVs Samsung com NaCl (2017 a 2021).",
   "author": "aalves90",
   "main": "main.js",
@@ -24,6 +24,7 @@
       "tvlink.js",
       "focus.js",
       "focus.ps1",
+      "media.ps1",
       "renderer/**/*",
       "build/icon.png",
       "package.json",

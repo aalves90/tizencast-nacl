@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const P = require('../../moonlight-src/static/js/tcselect.js');
+const P = require('../../tv-app/static/js/tcselect.js');
 
 test('começa no primeiro computador, pulando o botão de adicionar', () => {
   assert.strictEqual(P.firstHost(['addHostCell', 'host-container-a', 'host-container-b']), 1);

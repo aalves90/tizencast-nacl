@@ -9,7 +9,7 @@ if (Test-Path $work) { [IO.Directory]::Delete($work, $true) }
 New-Item -ItemType Directory -Force $src | Out-Null
 
 $versao = (Get-Content -Raw (Join-Path $root 'app\package.json') | ConvertFrom-Json).version
-Set-Location (Join-Path $root 'moonlight-src')
+Set-Location (Join-Path $root 'tv-app')
 docker build -f Dockerfile -t tizencast-build:dev --build-arg "BUILD_VERSION=tizencast-$versao" . *> (Join-Path $work 'build.log')
 if ($LASTEXITCODE -ne 0) { throw "Falha na compilacao (veja $work\build.log)" }
 $cid = docker create tizencast-build:dev

@@ -75,6 +75,10 @@ static bool UseFastDecoder(PP_Resource decoder) {
     return api && api->SetLatencyMode(decoder, PP_VIDEOLATENCYMODE_LOW) == PP_OK;
 }
 
+bool TizenCastHasFastDecoder() {
+    return pp::Module::Get()->GetBrowserInterface(PPB_VIDEODECODER_SAMSUNG_INTERFACE_1_0) != NULL;
+}
+
 // Sondagem da tela direta (entregar o quadro pronto à tela, sem desenhar): não mexe na imagem
 static int ProbeDirectScreen(PP_Instance instance) {
     pp::Module* module = pp::Module::Get();

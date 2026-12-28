@@ -152,7 +152,8 @@ function platformOnLoad(handler) {
   }
   if (handler.buttonsToRegister) {
     handler.buttonsToRegister.forEach(function (button) {
-      tizen.tvinputdevice.registerKey(button);
+      // um botão que a TV não tem não pode impedir o registro dos outros
+      try { tizen.tvinputdevice.registerKey(button); } catch (e) { console.warn('botao ' + button + ': ' + e.message); }
     });
   }
 }

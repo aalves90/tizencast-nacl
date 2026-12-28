@@ -16,7 +16,7 @@ function element(id) {
 
 // navigation.js roda no navegador: aqui ele recebe uma página de mentira
 function load(cells) {
-  const file = path.join(__dirname, '../../moonlight-src/static/js/navigation.js');
+  const file = path.join(__dirname, '../../tv-app/static/js/navigation.js');
   const context = {
     document: { getElementById: () => ({ children: cells }) },
     window: { addEventListener() {}, removeEventListener() {} },
@@ -37,7 +37,7 @@ test('pré-selecionar um computador desmarca o botão de adicionar', () => {
 
 // o app mostra tudo que está dentro de <main> ao voltar para as telas; os painéis do jogo ficam fora
 test('menu, gráfico e caixa de texto do jogo não ficam dentro da área das telas', () => {
-  const html = fs.readFileSync(path.join(__dirname, '../../moonlight-src/index.html'), 'utf8');
+  const html = fs.readFileSync(path.join(__dirname, '../../tv-app/index.html'), 'utf8');
   const main = html.slice(html.indexOf('<main'), html.indexOf('</main>'));
   for (const id of ['tcMenu', 'tcStats', 'tcTextBox']) {
     assert.ok(html.includes('id="' + id + '"'), id + ' existe');

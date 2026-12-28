@@ -421,3 +421,4 @@ main {
 #tcQuality, #tcMenu, #tcTextBox { background: #13294a; background: linear-gradient(135deg, rgba(11, 18, 32, 0.97), rgba(19, 41, 74, 0.97)); border: 0; border-radius: 1.6vw; box-shadow: 0 1vw 4vw rgba(0, 0, 0, 0.6); }
 #tcQuality .tc-item, #tcMenu .tc-item { background: #1b2a47; margin: 4px 0; }
 #tcQuality .tc-item.tc-sel, #tcMenu .tc-item.tc-sel { background: #2563d9; }
+#tcMenu .tc-item.tc-off { background: transparent; color: #66788f; }

@@ -1,4 +1,5 @@
 #include "moonlight.hpp"
+#include "tvplayer.hpp"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -448,12 +449,19 @@ void MoonlightInstance::STUNCallback(int32_t /*result*/, int32_t callbackId, pp:
     PostMessage(ret);
 }
 
+bool TizenCastHasFastDecoder(); // viddec.cpp
+
+bool TizenCastHasFastDecoder(); // viddec.cpp
+
 bool MoonlightInstance::Init(uint32_t argc,
                              const char* argn[],
                              const char* argv[]) {
     g_Instance = this;
     m_MenuOpen = false;
     m_Running = false;
+    // avisa a tela do que esta TV tem, para o menu apagar o que não serve nela
+    PostMessage(pp::Var(std::string("tccaps: {\"player\":") + (tvplayer::Supported() ? "true" : "false") +
+        ",\"fast\":" + (TizenCastHasFastDecoder() ? "true" : "false") + "}"));
     return true;
 }
 

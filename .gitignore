@@ -3,7 +3,7 @@
 !/.gitignore
 !/LEIA-ME.md
 !/app/
-!/moonlight-src/
+!/tv-app/
 !/scripts/
 !/docs/
 
@@ -12,8 +12,8 @@ node_modules/
 /app/vendor/
 *.log
 *.err
-/moonlight-src/.github/
-/moonlight-src/.git*
+/tv-app/.github/
+/tv-app/.git*
 
 # chaves e certificados nunca entram
 *.p12

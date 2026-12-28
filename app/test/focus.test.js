@@ -30,3 +30,16 @@ test('ajudante demorando para ligar não é derrubado', async () => {
   assert.strictEqual(await createFocus({ spawn: () => c, timeoutMs: 20 }).query(), true);
   assert.strictEqual(c.killed, undefined);
 });
+
+test('o que vem depois do 0 ou 1 vai para o registro', async () => {
+  const seen = [];
+  const h = createFocus({ spawn: () => fake('1 tocando -> pausado\r\n'), onDetail: (t) => seen.push(t) });
+  assert.strictEqual(await h.query(), true);
+  assert.deepStrictEqual(seen, ['tocando -> pausado']);
+});
+
+test('sem resposta devolve o valor combinado, não um "não"', async () => {
+  const h = createFocus({ spawn: () => fake(null), timeoutMs: 20, startMs: 20, fallback: null });
+  assert.strictEqual(await h.query(), null);
+  assert.strictEqual(await createFocus({ spawn: () => fake('? erro\r\n'), fallback: null }).query(), null);
+});

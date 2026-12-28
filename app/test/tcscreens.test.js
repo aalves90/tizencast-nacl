@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-const source = fs.readFileSync(path.join(__dirname, '../../moonlight-src/static/js/tcscreens.js'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '../../tv-app/static/js/tcscreens.js'), 'utf8');
 
 function load(hosts) {
   const seen = { used: [], removed: [], added: 0, home: 0, clicks: [], gamepad: [], quality: 0 };
@@ -29,7 +29,7 @@ function load(hosts) {
     setGamepadInputEnabled: (v) => seen.gamepad.push(v)
   };
   vm.createContext(context);
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../../moonlight-src/static/js/tcidioma.js'), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../../tv-app/static/js/tcidioma.js'), 'utf8'), context);
   vm.runInContext(source, context);
   return { s: vm.runInContext('TcScreens', context), seen, stack };
 }

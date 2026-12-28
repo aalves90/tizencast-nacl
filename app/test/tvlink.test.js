@@ -85,3 +85,9 @@ test('campo de texto em foco so para aparelho aprovado', async () => {
   await s.link.approve(s.reqs[0].id);
   assert.deepStrictEqual((await s.link.handle('GET', '/focus?deviceId=tv1', null, ip)).json, { text: true });
 });
+
+test('pausa sem resposta do ajudante: a TV não manda tecla nenhuma', async () => {
+  const link = createTvLink({ store: { has: () => true }, sunshine: {}, mediaActive: async () => null });
+  const r = await link.handle('GET', '/media?deviceId=a', null, '192.168.0.5');
+  assert.deepStrictEqual(r.json, { media: true, done: true });
+});

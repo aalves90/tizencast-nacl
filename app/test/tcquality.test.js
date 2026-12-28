@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
-require('../../moonlight-src/static/js/tcidioma.js');
-const Q = require('../../moonlight-src/static/js/tcquality.js');
+require('../../tv-app/static/js/tcidioma.js');
+const Q = require('../../tv-app/static/js/tcquality.js');
 
 const jogo = { res: '1280:720', fps: 60, mbps: 10 };
 

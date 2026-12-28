@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-const source = fs.readFileSync(path.join(__dirname, '../../moonlight-src/static/js/tchome.js'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '../../tv-app/static/js/tchome.js'), 'utf8');
 
 function load(hosts, quality) {
   const seen = { chosen: [], used: [], clicked: 0, messages: [], panel: null, computers: 0 };
@@ -34,7 +34,7 @@ function load(hosts, quality) {
     gameCard: { click: () => seen.clicked++ }
   };
   vm.createContext(context);
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../../moonlight-src/static/js/tcidioma.js'), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../../tv-app/static/js/tcidioma.js'), 'utf8'), context);
   vm.runInContext(source, context);
   const home = vm.runInContext('TcHome', context);
   return { home, seen, stack };

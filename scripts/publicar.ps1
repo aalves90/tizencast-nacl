@@ -28,7 +28,7 @@ function Set-Version($arquivo, $padrao, $vezes) {
 }
 Set-Version $pkg '("version"\s*:\s*")\d+\.\d+\.\d+' 1
 Set-Version (Join-Path $app 'package-lock.json') '("name"\s*:\s*"[^"]*tizencast[^"]*",\s*"version"\s*:\s*")\d+\.\d+\.\d+' 2
-Set-Version (Join-Path $root 'moonlight-src\config.xml') '(<widget[^>]*\sversion=")\d+\.\d+\.\d+' 1
+Set-Version (Join-Path $root 'tv-app\config.xml') '(<widget[^>]*\sversion=")\d+\.\d+\.\d+' 1
 "Versao: $atual -> $Versao"
 
 powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'build-tv.ps1')
@@ -38,12 +38,15 @@ $ErrorActionPreference = 'Continue'
 $sdb = Join-Path $app 'vendor\sdb\sdb.exe'
 $wgt = Join-Path $app 'vendor\wgt\TizenCast.wgt'
 $dst = '/home/owner/share/tmp/sdk_tools/tmp/TizenCast.wgt'
+$faltou = @()
 foreach ($ip in $Tvs) {
   "=== TV $ip"
   & $sdb connect $ip
   $s = "${ip}:26101"
   & $sdb -s $s push $wgt $dst | Select-String 'file\(s\)|error'
-  & $sdb -s $s shell 0 vd_appinstall TzCast0001 $dst | Select-String 'completed|fail|error'
+  $saida = & $sdb -s $s shell 0 vd_appinstall TzCast0001 $dst
+  $saida | Select-String 'completed|fail|error'
+  if (-not ($saida -match 'install completed')) { $faltou += $ip; continue }
   & $sdb -s $s shell 0 was_execute TzCast0001.TizenCast | Select-String 'launched|fail|error'
 }
 
@@ -54,3 +57,7 @@ $env:npm_config_cache = Join-Path $root 'cache\npm'
 npm run dist 2>$null | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Falha ao gerar o .msi' }
 "Instalador: " + (Join-Path $app "dist\TizenCast NaCl $Versao.msi")
+if ($faltou) {
+  "ATENCAO: nao instalou em: $($faltou -join ', ') (TV desligada?)"
+  exit 1
+}

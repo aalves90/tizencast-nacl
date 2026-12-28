@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const createTcPad = require('../../moonlight-src/static/js/tcpad.js');
+const createTcPad = require('../../tv-app/static/js/tcpad.js');
 
 const pad = (pressed = [], axes = [0, 0, 0, 0]) => ({
   axes: axes,

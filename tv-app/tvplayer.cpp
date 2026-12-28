@@ -32,12 +32,16 @@ static bool Check(int32_t code, const char* step, std::string* error) {
     return false;
 }
 
+// o baixo atraso só existe a partir da versão 1.2
+bool Supported() {
+    return pp::Module::Get()->GetBrowserInterface(PPB_MEDIAPLAYER_SAMSUNG_INTERFACE_1_2) != NULL;
+}
+
 bool Start(const pp::InstanceHandle& instance, int width, int height, int fps, int viewWidth, int viewHeight, std::string* error) {
     Stop();
     s_FrameSeconds = 1.0 / (fps > 0 ? fps : 30);
     s_Frames = 0;
-    // o baixo atraso só existe a partir da versão 1.2: sem ela nem tenta
-    if (!pp::Module::Get()->GetBrowserInterface(PPB_MEDIAPLAYER_SAMSUNG_INTERFACE_1_2)) {
+    if (!Supported()) {
         *error = "não existe nesta TV";
         return false;
     }

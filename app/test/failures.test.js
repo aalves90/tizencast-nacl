@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-const js = (name) => fs.readFileSync(path.join(__dirname, '../../moonlight-src/static/js', name), 'utf8');
+const js = (name) => fs.readFileSync(path.join(__dirname, '../../tv-app/static/js', name), 'utf8');
 
 // index.js roda no navegador da TV: aqui recebe uma página de mentira que só anota o que aconteceu
 function load() {

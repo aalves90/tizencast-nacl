@@ -97,11 +97,19 @@ const store = {
 };
 const focus = createFocus();
 focus.start(); // já deixa ligado, para o primeiro clique não esperar
+// mesmo ajudante, outro roteiro: se o que está na frente é vídeo, pausa ou continua; se não é, a TV manda Esc
+const media = createFocus({ script: 'media.ps1', fallback: null, onDetail: function (t) { addLog('[controle] ' + t); } });
+media.start();
 const link = createTvLink({
   sunshine: sunshine, store: store,
   textFocus: async function () {
     const yes = await focus.query();
     addLog('[teclado] clique na TV: ' + (yes ? 'campo de texto' : 'não é campo de texto'));
+    return yes;
+  },
+  mediaActive: async function () {
+    const yes = await media.query();
+    addLog('[controle] pausa na TV: ' + (yes === null ? 'sem resposta, nada enviado' : yes ? 'vídeo' : 'jogo (Esc)'));
     return yes;
   },
   monitors: function () { return monitorsForTv(st.monitors, require('electron').screen.getAllDisplays().length); },
@@ -151,7 +159,8 @@ function trayMenu() {
 }
 
 /* ---------- Firewall ---------- */
-const FW_RULES = ['TizenCast TV', 'TizenCast Motor'];
+const FW_RULES = ['TizenCast TV (rede privada)', 'TizenCast Motor (rede privada)'];
+const FW_OLD = ['TizenCast TV', 'TizenCast Motor']; // liberavam também em rede pública
 function hasRule(name) {
   return new Promise(function (res) {
     execFile('netsh', ['advfirewall', 'firewall', 'show', 'rule', 'name=' + name, 'verbose'], { windowsHide: true, timeout: 20000 }, function (err, out) {
@@ -162,9 +171,9 @@ function hasRule(name) {
 function firewallOk() { return Promise.all(FW_RULES.map(hasRule)).then(function (r) { return r.every(Boolean); }); }
 function openFirewall() {
   const q = function (s) { return "'" + String(s).replace(/'/g, "''") + "'"; };
-  const script = FW_RULES.map(function (n) { return "netsh advfirewall firewall delete rule name=" + q(n) + " | Out-Null"; }).concat(
-    "netsh advfirewall firewall add rule name=" + q(FW_RULES[0]) + " dir=in action=allow protocol=TCP localport=" + PORT + " profile=any",
-    "netsh advfirewall firewall add rule name=" + q(FW_RULES[1]) + " dir=in action=allow profile=any program=" + q(P.engine)).join('; ');
+  const script = FW_OLD.concat(FW_RULES).map(function (n) { return "netsh advfirewall firewall delete rule name=" + q(n) + " | Out-Null"; }).concat(
+    "netsh advfirewall firewall add rule name=" + q(FW_RULES[0]) + " dir=in action=allow protocol=TCP localport=" + PORT + " profile=private,domain",
+    "netsh advfirewall firewall add rule name=" + q(FW_RULES[1]) + " dir=in action=allow profile=private,domain program=" + q(P.engine)).join('; ');
   // -EncodedCommand evita problemas de aspas com caminhos que têm espaço
   const enc = Buffer.from(script, 'utf16le').toString('base64');
   const ps = "Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile','-EncodedCommand','" + enc + "'";

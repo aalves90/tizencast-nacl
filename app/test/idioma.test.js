@@ -2,9 +2,9 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const TcLang = require('../../moonlight-src/static/js/tcidioma.js');
+const TcLang = require('../../tv-app/static/js/tcidioma.js');
 
-const tv = path.join(__dirname, '../../moonlight-src');
+const tv = path.join(__dirname, '../../tv-app');
 const read = (f) => fs.readFileSync(path.join(tv, f), 'utf8');
 const holes = (s) => (s.match(/\{\d\}/g) || []).sort().join();
 

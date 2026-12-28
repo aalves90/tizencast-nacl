@@ -1178,6 +1178,7 @@ function initSamsungKeys() {
       'ColorF1Green',  // F2
       'ColorF2Yellow', // F3
       'ColorF3Blue',   // F4
+      'MediaPlayPause', 'MediaPlay', 'MediaPause',
       // Not working...
       //'SmartHub',      // F5
       'Source',        // F6

@@ -39,6 +39,10 @@ function handleMessage(msg) {
       TcGame.stats(msg.data.slice(7));
       return;
     }
+    if (typeof msg.data === 'string' && msg.data.indexOf('tccaps: ') === 0) { // o que esta TV suporta
+      TcGame.capabilities(msg.data.slice(8));
+      return;
+    }
     console.log('%c[messages.js, handleMessage]', 'color:gray;', 'Message data: ', msg.data)
     if (msg.data.indexOf('streamTerminated: ') === 0) { // if it's a recognized event, notify the appropriate function
       if (window.remotePadDebugLog) {

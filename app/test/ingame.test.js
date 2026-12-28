@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-const source = fs.readFileSync(path.join(__dirname, '../../moonlight-src/static/js/ingame.js'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '../../tv-app/static/js/ingame.js'), 'utf8');
 
 // ingame.js roda no navegador da TV: aqui recebe uma página de mentira que anota o que foi enviado ao PC
 function load() {
@@ -40,7 +40,7 @@ function load() {
     isInGame: true
   };
   vm.createContext(context);
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../../moonlight-src/static/js/tcidioma.js'), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../../tv-app/static/js/tcidioma.js'), 'utf8'), context);
   vm.runInContext(source, context);
   const game = vm.runInContext('TcGame', context);
   const down = (k) => game.keydown({ keyCode: k, preventDefault() {} });
@@ -247,4 +247,63 @@ test('menu Qualidade ajusta perfil, resolução, quadros e velocidade durante a 
   t.seen.sent.length = 0;
   t.down(10009); t.down(10009); // volta ao menu principal e ao jogo: reconecta com os valores novos
   assert.ok(t.seen.sent.some((m) => m[0] === 'stopRequest'));
+});
+
+test('pausa do controle: com vídeo manda a tecla de mídia, no jogo manda Esc', () => {
+  const t = load();
+  let media = true;
+  t.c.TizenCast.mediaActive = (h, done) => done(media);
+  assert.strictEqual(t.down(10252), true);
+  assert.deepStrictEqual(t.seen.sent, [['key', [179, true]], ['key', [179, false]]]);
+  t.seen.sent.length = 0; media = false; t.seen.clock = 1000;
+  t.down(19);
+  assert.deepStrictEqual(t.seen.sent, [['key', [27, true]], ['key', [27, false]]]);
+});
+
+test('pausa segurada não repete', () => {
+  const t = load();
+  t.c.TizenCast.mediaActive = (h, done) => done(true);
+  t.down(415); t.seen.clock = 100; t.down(415);
+  assert.strictEqual(t.seen.sent.length, 2);
+});
+
+test('pausa: se o computador já pausou o vídeo, a TV não manda tecla', () => {
+  const t = load();
+  t.c.TizenCast.mediaActive = (h, done) => done(true, true);
+  t.down(10252);
+  assert.deepStrictEqual(t.seen.sent, []);
+});
+
+test('o que a TV não tem fica apagado, é pulado pelas setas e não é pedido ao computador', () => {
+  const t = load();
+  t.game.capabilities('{"player":false,"fast":false}');
+  t.c.TcQuality.setSuper(true);
+  assert.deepStrictEqual(Array.from(t.game.videoOptions()), ['0', '0', '1']);
+  const drawn = [];
+  const real = t.c.$;
+  t.c.$ = (sel) => (typeof sel === 'string' && sel.indexOf('<div') === 0 ? (() => {
+    const row = {};
+    const o = { text(v) { row.text = v; return o; }, toggleClass(c, on) { row[c] = on; return o; }, on() { return o; }, appendTo() { drawn.push(row); return o; } };
+    return o;
+  })() : real(sel));
+  const redraw = (k) => { drawn.length = 0; t.down(k); return drawn; };
+  redraw(10009); // abre o menu
+  redraw(40); redraw(40); redraw(13); // entra em Vídeo
+  const off = drawn.filter((r) => r['tc-off']).map((r) => r.text);
+  assert.deepStrictEqual(off, ['Decodificador rápido (teste): não compatível com esta TV', 'Reprodutor da TV (teste): não compatível com esta TV']);
+  for (let i = 0; i < drawn.length + 2; i++) assert.ok(!redraw(40).some((r) => r['tc-sel'] && r['tc-off']), 'seta parou numa opção apagada');
+});
+
+test('com o Super jogo ligado, o reprodutor aparece como ligado por ele e não muda', () => {
+  const t = load();
+  t.c.TcQuality.setSuper(true);
+  const drawn = [];
+  const real = t.c.$;
+  t.c.$ = (sel) => (typeof sel === 'string' && sel.indexOf('<div') === 0 ? (() => {
+    const row = {};
+    const o = { text(v) { row.text = v; return o; }, toggleClass(c, on) { row[c] = on; return o; }, on() { return o; }, appendTo() { drawn.push(row); return o; } };
+    return o;
+  })() : real(sel));
+  t.down(10009); t.down(40); t.down(40); drawn.length = 0; t.down(13);
+  assert.deepStrictEqual(drawn.filter((r) => r['tc-off']).map((r) => r.text), ['Reprodutor da TV: ligado pelo Super jogo']);
 });

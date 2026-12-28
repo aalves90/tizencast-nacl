@@ -11,6 +11,7 @@ function confText(dir, port, monitor) {
   const lines = ['port = ' + port, 'upnp = disabled', 'file_apps = ' + d + '/apps.json', 'file_state = ' + d + '/state.json',
     'credentials_file = ' + d + '/state.json', 'log_path = ' + d + '/sunshine.log', 'pkey = ' + d + '/key.pem', 'cert = ' + d + '/cert.pem',
     'system_tray = disabled',
+    'origin_web_ui_allowed = pc', // o painel do motor não fica aberto para a rede
     // sobra de correção enviada junto do vídeo (padrão 20%): a TV remonta o que se perdeu sem pedir de novo
     'fec_percentage = 50'];
   const m = String(monitor || '').split(/[\r\n]/)[0].trim();
@@ -44,22 +45,24 @@ function createEngine(o) {
   const spawn = o.spawn || cp.spawn;
   const onChange = o.onChange || function () {};
   const stableMs = o.stableMs === undefined ? 60000 : o.stableMs;
-  let child = null, state = 'stopped', creds = null, monitor = '', wanted = false, fails = 0, timer = null, queue = Promise.resolve();
+  let child = null, state = 'stopped', creds = null, monitor = '', wanted = false, fails = 0, timer = null, queue = Promise.resolve(), generation = 0;
 
   function set(s) { if (s !== state) { state = s; onChange(s); } }
 
   async function launch() {
     if (!wanted || child) return;
     set('starting');
+    const mine = generation; // um stop() no meio do caminho (troca de monitor) abandona esta partida
     try {
       await cleanup(o.exe);
+      if (mine !== generation) return;
       if (await portBusy(port)) { set('conflict'); retry(5); return; }
       fs.mkdirSync(o.dir, { recursive: true });
       const conf = path.join(o.dir, 'sunshine.conf');
       fs.writeFileSync(conf, confText(o.dir, port, monitor));
       creds = { user: 'tizencast', pass: crypto.randomBytes(24).toString('hex') }; // nova a cada início, só em memória
       await run(o.exe, [conf, '--creds', creds.user, creds.pass]);
-      if (!wanted) return;
+      if (!wanted || mine !== generation) return;
       const c = spawn(o.exe, [conf], { cwd: path.dirname(o.exe), windowsHide: true, stdio: 'ignore' });
       child = c;
       const since = Date.now();
@@ -82,7 +85,7 @@ function createEngine(o) {
   function enqueue() { queue = queue.then(launch); return queue; }
 
   function stop() {
-    wanted = false; clearTimeout(timer);
+    wanted = false; generation++; clearTimeout(timer);
     if (child) { const c = child; child = null; try { c.kill(); } catch (e) {} }
     set('stopped');
   }

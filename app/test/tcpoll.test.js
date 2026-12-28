@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const create = require('../../moonlight-src/static/js/tcpoll.js');
+const create = require('../../tv-app/static/js/tcpoll.js');
 
 function setup() {
   const timers = new Map();

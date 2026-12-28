@@ -55,6 +55,28 @@ var TizenCast = (function () {
         } catch (e) { end(false); }
       });
     },
+    // done(true) se o programa da frente no computador está com um vídeo ou uma música
+    mediaActive: function (host, done) {
+      withDeviceId(function (id) {
+        var xhr = new XMLHttpRequest(), finished = false;
+        function end(media, ok) { if (!finished) { finished = true; done(media, ok); } }
+        try {
+          xhr.open('GET', 'http://' + host.address + ':47995/media?deviceId=' + id, true);
+          xhr.timeout = 3000;
+          xhr.onload = function () {
+            var media = true, ok = false;
+            try {
+              if (xhr.status === 200) { var r = JSON.parse(xhr.responseText); media = r.media !== false; ok = r.done === true; }
+              else ok = true;
+            } catch (e) { ok = true; }
+            end(media, ok);
+          };
+          // sem resposta: não manda tecla nenhuma
+          xhr.onerror = xhr.ontimeout = function () { end(true, true); };
+          xhr.send();
+        } catch (e) { end(true, true); }
+      });
+    },
     // done(lista) ou done(null) se o computador não responder
     monitors: function (host, done) {
       withDeviceId(function (id) {

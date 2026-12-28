@@ -45,6 +45,13 @@ function createTvLink(opts) {
       if (!deviceId || !store.has(deviceId)) return { status: 403, json: { error: 'aparelho não aprovado' } };
       return { status: 200, json: { text: opts.textFocus ? await opts.textFocus() : false } };
     }
+    if (method === 'GET' && u.pathname === '/media') {
+      if (!deviceId || !store.has(deviceId)) return { status: 403, json: { error: 'aparelho não aprovado' } };
+      const yes = opts.mediaActive ? await opts.mediaActive() : true;
+      // done: o computador já pausou, a TV não precisa mandar tecla
+      // null: não deu para saber, então a TV não manda nada (Esc no meio de um vídeo atrapalha)
+      return { status: 200, json: { media: yes !== false, done: !!opts.mediaActive && yes !== false } };
+    }
     if (method === 'POST' && u.pathname === '/release') {
       if (!deviceId || !store.has(deviceId)) return { status: 403, json: { error: 'aparelho não aprovado' } };
       const done = await sunshine.closeSession();

@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
-require('../../moonlight-src/static/js/tcidioma.js');
-const S = require('../../moonlight-src/static/js/tcstats.js');
+require('../../tv-app/static/js/tcidioma.js');
+const S = require('../../tv-app/static/js/tcstats.js');
 
 const sample = { fps: 59.6, recv: 60, lost: 2, mbps: 14.25, rtt: 6, dec: 8.4, host: 3.1 };
 
