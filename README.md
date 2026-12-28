@@ -4,6 +4,24 @@
 
 O TizenCast transmite a tela e o som do PC para a TV pela rede local. Dá para assistir vídeos, usar o Windows e jogar.
 
+## Telas
+
+Imagens geradas a partir do próprio código, no computador, com dados de exemplo.
+
+### Na TV
+
+![Tela inicial na TV, com os modos de uso](docs/prints/tv-inicio.png)
+
+| Ajustes | Menu durante a transmissão |
+|---|---|
+| ![Tela de ajustes](docs/prints/tv-ajustes.png) | ![Menu durante a transmissão](docs/prints/tv-menu.png) |
+
+### No Windows
+
+| Painel | Assistente de instalação na TV |
+|---|---|
+| ![Painel do programa no Windows](docs/prints/pc-painel.png) | ![Passo do Modo Desenvolvedor](docs/prints/pc-instalacao.png) |
+
 ## Compatibilidade
 
 - **TVs:** Samsung com suporte a NaCl (modelos de 2017 a 2021). Testado na UN55MU6400 (2017, Tizen 3.0) e na QN55Q80A (2021, Tizen 6.0).
