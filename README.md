@@ -4,6 +4,10 @@
 
 O TizenCast transmite a tela e o som do PC para a TV pela rede local. Dá para assistir vídeos, usar o Windows e jogar.
 
+## Sobre o projeto
+
+O TizenCast nasceu do [Sunshine](https://github.com/LizardByte/Sunshine), que transmite a partir do PC, e do [Moonlight](https://github.com/moonlight-stream), que recebe na TV. Em versões antigas das TVs Samsung eles não funcionavam como estavam, e o projeto precisou de ajustes por causa dessas incompatibilidades.
+
 ## Telas
 
 Imagens geradas a partir do próprio código, no computador, com dados de exemplo.
